@@ -1100,7 +1100,7 @@ test('routes parallel subscription tool calls end to end with omitted secondary 
   assert.equal(row.recentCalls[1].unofferedCalls, 1);
 });
 
-test('remembers stripped tool IDs after a session history is compacted', async context => {
+test('continues an ambiguous older tool batch and restores parallel calls after compaction', async context => {
   const { proxy } = await nativeFixture(context, [], true);
   const sent = [];
   mockUpstream(context, async (url, options) => {
@@ -1119,11 +1119,12 @@ test('remembers stripped tool IDs after a session history is compacted', async c
   };
   await send('stripped', [user('First turn.')]);
   await send('stripped', [user('First turn.'),
-    { role: 'model', parts: [{ functionCall: { name: 'read_file', args: {} } }] },
-    { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { ok: true } } }] }]);
+    { role: 'model', parts: [1, 2].map(number => ({ functionCall: { name: 'read_file', args: { number } } })) },
+    { role: 'model', parts: [1, 2].map(number => ({ functionResponse: { name: 'read_file', response: { number } } })) }]);
   await send('stripped', [user('Compacted history.')]);
   await send('another', [user('Unrelated session.')]);
-  assert.deepEqual(sent.map(payload => payload.parallel_tool_calls), [undefined, false, false, undefined]);
+  assert.deepEqual(sent.map(payload => payload.parallel_tool_calls), [undefined, false, undefined, undefined]);
+  assert.match(sent[1].input.at(-1).content, /Recorded outputs/);
 });
 
 test('keeps third-party prefixes stable and answers calls to tools AGY did not offer', async context => {

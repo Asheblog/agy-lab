@@ -1,10 +1,11 @@
 'use strict';
 
-const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession } = require('./provider-wire.cjs');
+const { isDeepStrictEqual } = require('node:util');
+const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
+  latestToolBatchUnpaired, toolCallSignature, unpairedToolOutputOffset } = require('./provider-wire.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
-const { hasStrippedToolIds } = require('./tool-history.cjs');
 const { orderedJsonObject } = require('./canonical-json.cjs');
 
 // Only connections to providers other than OpenAI can choose Responses, so the choice marks them.
@@ -12,13 +13,14 @@ function isCompatible(connection) {
   return connection.wireApi === 'responses';
 }
 
-// messagesFor emits model calls in order. IDs are only unique within a pending batch.
-function* callSignatures(request) {
-  for (const content of request.contents || []) {
-    if (content.role !== 'model') continue;
-    for (const part of content.parts || []) {
-      if (part.functionCall && !part.functionResponse) yield signatureFrom(part.thoughtSignature);
-    }
+function signatureForCall(call) {
+  try {
+    const metadata = signatureFrom(toolCallSignature(call));
+    if (metadata?.call.name !== call.function.name) return;
+    if (isDeepStrictEqual(JSON.parse(metadata.call.arguments || '{}'), JSON.parse(call.function.arguments))) return metadata;
+  } catch {
+    // Archived provider metadata may no longer describe the call as recorded by AGY.
+    // Keep the visible pair and omit private reasoning we cannot verify.
   }
 }
 
@@ -97,7 +99,8 @@ function consumePrefixText(input, content, messages) {
   let spaced = actual;
   let match = matchPrefixSuffix(actual, expected, candidates);
   // A continued reply can contain earlier commentary, and the host may split its text across turns.
-  while (match < 0 && input[start - 1]?.role === 'assistant' && typeof input[start - 1].content === 'string') {
+  while (match < 0 && input[start - 1]?.role === 'assistant' && typeof input[start - 1].content === 'string' &&
+      unpairedToolOutputOffset(input[start - 1]) === undefined) {
     const previous = input[--start].content;
     actual = previous + actual;
     spaced = spaced ? `${previous}\n${spaced}` : previous;
@@ -137,11 +140,10 @@ function subscriptionToolJson(value) {
   return JSON.stringify(orderedJsonObject(value));
 }
 
-function inputFor(request, historyUpdates, updateRole, stringifyToolValue) {
-  const signatures = callSignatures(request);
+function inputFor(messages) {
   const originalCallIds = new Map();
   const input = [];
-  for (const message of messagesFor(request, historyUpdates, updateRole, stringifyToolValue)) {
+  for (const message of messages) {
     if (message.role === 'tool') {
       input.push({
         type: 'function_call_output',
@@ -151,7 +153,7 @@ function inputFor(request, historyUpdates, updateRole, stringifyToolValue) {
       originalCallIds.delete(message.tool_call_id);
       continue;
     }
-    if (message.role !== 'assistant') {
+    if (message.role !== 'assistant' || unpairedToolOutputOffset(message) !== undefined) {
       // Retain the locally constructed message's attachment provenance.
       message.content = inputContent(message.content);
       input.push(message);
@@ -159,7 +161,7 @@ function inputFor(request, historyUpdates, updateRole, stringifyToolValue) {
     }
     let content = message.content;
     const calls = message.tool_calls || [];
-    const metadataByCall = calls.map(() => signatures.next().value);
+    const metadataByCall = calls.map(signatureForCall);
     const merged = consumeMergedPrefix(input, content, metadataByCall);
     for (const [index, call] of calls.entries()) {
       const metadata = metadataByCall[index];
@@ -226,10 +228,10 @@ function buildRequest(connection, request, effort, cache, serviceTier) {
   // Other providers may not accept developer messages after the history.
   const updateRole = isCompatible(connection) ? 'user' : 'developer';
   const isSiwc = connection.authType === 'siwc';
-  const input = inputFor(request, cache.historyUpdates, updateRole, isSiwc ? subscriptionToolJson : undefined);
+  const messages = messagesFor(request, cache.historyUpdates, updateRole, isSiwc ? subscriptionToolJson : undefined);
+  const input = inputFor(messages);
   const tools = toolFields(request, cache.allowedTools);
-  // Fall back to single tool calls if the host omitted call IDs from this session's history.
-  const singleToolCall = Boolean(tools.tools) && (Boolean(cache.singleToolCall) || hasStrippedToolIds(request));
+  const singleToolCall = Boolean(tools.tools) && tools.tool_choice !== 'none' && latestToolBatchUnpaired(messages);
   if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall);
   const payload = {
     model: connection.model,
@@ -237,7 +239,7 @@ function buildRequest(connection, request, effort, cache, serviceTier) {
     store: false,
     stream: true,
   };
-  if (singleToolCall) payload.parallel_tool_calls = false;
+  if (singleToolCall && !isCompatible(connection)) payload.parallel_tool_calls = false;
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
   // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
@@ -287,7 +289,7 @@ async function generateResponses({
   };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
-  return requestProviderStream(url, {
+  const outcome = await requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   }, {
     apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders,
@@ -297,6 +299,7 @@ async function generateResponses({
     subscription: isSiwc,
     callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
   }));
+  return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
 }
 
-module.exports = { generateResponses, hasStrippedToolIds, requestFor };
+module.exports = { generateResponses, requestFor };

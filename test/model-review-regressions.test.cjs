@@ -58,19 +58,91 @@ test('pairs parallel results by ID before using unique tool names', () => {
   const chat = chatRequest(connection, request);
   assert.deepEqual(chat.messages.filter(item => item.role === 'tool').map(item => [item.tool_call_id, item.content]),
     [['b', 'B'], ['a', 'A']]);
-  assert.equal(chat.parallel_tool_calls, false);
+  assert.equal(chat.parallel_tool_calls, undefined);
   const responses = responsesRequest(connection, request);
   assert.deepEqual(responses.input.filter(item => item.type === 'function_call_output').map(item => [item.call_id, item.output]),
     [['b', 'B'], ['a', 'A']]);
-  assert.equal(responses.parallel_tool_calls, false);
+  assert.equal(responses.parallel_tool_calls, undefined);
 
   delete contents.at(-1).parts[0].functionResponse.id;
-  for (const build of [chatRequest, responsesRequest]) {
-    assert.throws(() => build(connection, request), /ambiguous tool results/);
+  for (const [build, field] of [[chatRequest, 'messages'], [responsesRequest, 'input']]) {
+    const official = { ...connection, baseUrl: 'https://api.openai.com/v1' };
+    const compatible = { ...connection, ...(field === 'input' && { wireApi: 'responses' }) };
+    const payload = build(official, request);
+    assert.equal(payload.parallel_tool_calls, false);
+    assert.equal(build(compatible, request).parallel_tool_calls, undefined);
+    assert.deepEqual(payload[field].map(message => message.role), ['user', 'assistant']);
+    assert.match(payload[field][1].content, /Recorded calls:.*b\.txt.*\nRecorded outputs:.*"B".*"A"/);
   }
-  const fresh = { contents: [user], tools: request.tools };
-  assert.equal(chatRequest(connection, fresh).parallel_tool_calls, undefined);
-  assert.equal(chatRequest(connection, fresh, undefined, { singleToolCall: true }).parallel_tool_calls, false);
+});
+
+test('a partially paired batch retains supported call IDs and later private reasoning in both interfaces', () => {
+  function signedRead(id, path, state) {
+    const part = call('read_file', id, path);
+    const providerCall = { type: 'function_call', call_id: id, name: 'read_file', arguments: JSON.stringify({ path }) };
+    part.thoughtSignature = signatureFor(providerCall, [{ type: 'reasoning', encrypted_content: state }]);
+    return part;
+  }
+  const paired = signedRead('certain', 'paired.txt', 'paired-private');
+  const ambiguous = signedRead('older', 'first.txt', 'omitted-private');
+  const contents = [user, modelParts(ambiguous, paired, call('read_file', 'other', 'second.txt')),
+    modelParts(toolResult('read_file', undefined, 'Unassigned A'), toolResult('read_file', 'certain', 'Paired data.'),
+      toolResult('read_file', undefined, 'Unassigned B')),
+    modelParts(signedRead('later', 'later.txt', 'later-private')),
+    modelParts(toolResult('read_file', 'later', 'Later data.'))];
+  const request = { contents, tools: tools('read_file') };
+  const chat = chatRequest(connection, request);
+  assert.deepEqual(chat.messages.flatMap(message => message.tool_calls?.map(item => item.id) ?? []), ['certain', 'later']);
+  assert.deepEqual(chat.messages.filter(item => item.role === 'tool').map(item => item.content), ['Paired data.', 'Later data.']);
+
+  const send = () => responsesRequest({ ...connection, authType: 'siwc' }, request);
+  const payload = send();
+  assert.equal(payload.parallel_tool_calls, undefined);
+  assert.deepEqual(payload.input.filter(item => item.type === 'function_call').map(item => item.call_id), ['certain', 'later']);
+  assert.deepEqual(payload.input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content),
+    ['paired-private', 'later-private']);
+  const note = payload.input.find(item => typeof item.content === 'string' && item.content.includes('Unassigned A'));
+  assert.equal(note.role, 'assistant');
+  assert.match(note.content, /first\.txt.*second\.txt.*\nRecorded outputs:.*Unassigned A.*Unassigned B/);
+  contents[3].parts[0].functionCall.args.path = 'edited.txt';
+  assert.deepEqual(send().input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content), ['paired-private']);
+});
+
+test('unpaired objects and attachments keep their history and do not impersonate the user', () => {
+  const result = (id, direction, mimeType, data) => ({ functionResponse: {
+    id, name: 'screenshot', response: { content: `${direction} output` },
+    parts: [{ text: `${direction}:` }, { inlineData: { mimeType, data } }],
+  } });
+  const visibleInput = { role: 'user', parts: [{ text: 'Compare the screenshots.' }] };
+  const request = { contents: [user, modelParts(call('screenshot'), call('screenshot')),
+    modelParts(result('conflict', 'Right', 'image/jpeg', 'cmlnaHQ=')), visibleInput,
+    modelParts(result('conflict', 'Left', 'image/png', 'bGVmdA=='), toolResult('screenshot', undefined, 'Unknown output'))] };
+  const messages = chatRequest(connection, request).messages;
+  assert.deepEqual(messages.map(item => item.role), ['user', 'assistant', 'user']);
+  assert.match(messages[1].content, /Recorded outputs:.*Right output.*Left output.*Unknown output/);
+  assert.deepEqual(messages[2].content, [
+    { type: 'text', text: 'Right:' },
+    { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,cmlnaHQ=' } },
+    { type: 'text', text: 'Compare the screenshots.' },
+    { type: 'text', text: 'Left:' },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,bGVmdA==' } },
+  ]);
+});
+
+test('a missing-ID history note is retained and its large outputs can be excerpted for execution', () => {
+  const contents = [user, modelParts(call('read_file', undefined, 'original a.txt'), call('read_file', undefined, 'original b.txt')),
+    modelParts(toolResult('read_file', undefined, 'begin' + 'abc'.repeat(11000)), toolResult('read_file', undefined, 'other output end'))];
+  const request = { contents, tools: tools('read_file') };
+  for (const [build, field] of [[chatRequest, 'messages'], [responsesRequest, 'input']]) {
+    const result = {};
+    const executorWindow = new ExecutorWindows().bind({ limit: 8000, result });
+    const output = build(connection, request, undefined, { executorWindow })[field];
+    const note = output.find(item => typeof item.content === 'string' && item.content.includes('Recorded calls:'));
+    assert.match(note.content, /original a\.txt.*original b\.txt.*\nRecorded outputs:.*begin.*shortened.*other output end/s);
+    assert.equal(note.role, 'assistant');
+    assert.equal(result.executorWindow.shortened, true);
+    assert.ok(result.executorWindow.estimatedTokens <= 8000);
+  }
 });
 
 test('replays private reasoning only for the original API endpoint, model and credential', async () => {

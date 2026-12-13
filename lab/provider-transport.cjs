@@ -85,13 +85,19 @@ function transportError(error, { avoidReplay, beforeSending, postSend, attempt }
 }
 
 async function awaitHeaders(send, url, init, timeoutMs) {
+  // Native generations already have a lifecycle. A quiet provider can still be reasoning.
+  if (timeoutMs == null && init.signal) {
+    const response = await send(url, init);
+    init.signal.throwIfAborted();
+    return response;
+  }
   const deadline = new AbortController();
   const signal = init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
   const timer = setTimeout(() => {
     deadline.abort(Object.assign(new Error('The model provider did not send response headers in time'), {
       code: 'MODEL_HEADERS_TIMEOUT',
     }));
-  }, timeoutMs);
+  }, timeoutMs ?? HEADERS_TIMEOUT_MS);
   try {
     const response = await send(url, { ...init, signal });
     signal.throwIfAborted();
@@ -106,7 +112,7 @@ async function awaitHeaders(send, url, init, timeoutMs) {
 
 async function postStream(url, init, {
   fetch: send = proxyFetch, delay = RETRY_DELAY_MS, avoidReplay = false,
-  retryBudget, postSendRetriesLimit, onPost, onTransportFailure, headersTimeoutMs = HEADERS_TIMEOUT_MS,
+  retryBudget, postSendRetriesLimit, onPost, onTransportFailure, headersTimeoutMs,
 } = {}) {
   const bounded = avoidReplay || Boolean(retryBudget);
   const budget = retryBudget ?? { postSend: 0 };

@@ -100,9 +100,10 @@ async function readWithIdleTimeout(reader, timeoutMs, signal) {
   const deadline = new Promise((_, reject) => {
     abort = () => reject(signal.reason);
     signal?.addEventListener('abort', abort, { once: true });
+    if (timeoutMs == null && signal) return;
     timer = setTimeout(() => reject(Object.assign(new Error('The model response stopped delivering data'), {
       code: 'MODEL_STREAM_IDLE_TIMEOUT',
-    })), timeoutMs);
+    })), timeoutMs ?? STREAM_IDLE_TIMEOUT_MS);
   });
   try {
     return await Promise.race([reader.read(), deadline]);
@@ -113,7 +114,7 @@ async function readWithIdleTimeout(reader, timeoutMs, signal) {
 }
 
 async function* readFrames(body, {
-  format, declaresSse, signal, recoverTerminalFrame, acceptReadFailure, idleTimeoutMs = STREAM_IDLE_TIMEOUT_MS,
+  format, declaresSse, signal, recoverTerminalFrame, acceptReadFailure, idleTimeoutMs, awaitingTrailer,
 } = {}) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -128,7 +129,8 @@ async function* readFrames(body, {
     for (;;) {
       let read;
       try {
-        read = await readWithIdleTimeout(reader, idleTimeoutMs, signal);
+        // Only optional usage metadata may still be missing after a confirmed Chat finish.
+        read = await readWithIdleTimeout(reader, awaitingTrailer?.() ? 10_000 : idleTimeoutMs, signal);
       } catch (error) {
         signal?.throwIfAborted();
         const terminal = framer && terminalAtDisconnect(framer, validator, recoverTerminalFrame, error);

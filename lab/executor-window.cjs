@@ -3,7 +3,7 @@
 // Only shorten the outgoing executor payload. The original trajectory, signature
 // positions and planner's checkpoint are owned by the host and must remain intact.
 const { digest } = require('./prefix-shape.cjs');
-const { toolAttachmentKind } = require('./provider-wire.cjs');
+const { toolAttachmentKind, unpairedToolOutputOffset } = require('./provider-wire.cjs');
 
 const MAX_WINDOWS = 100;
 const NOTICE = Object.freeze({ role: 'user', content: '[Earlier execution history was shortened locally. Verify missing details before acting.]' });
@@ -47,7 +47,10 @@ function exchanges(items, updates) {
     if (item.name === 'exit_plan_mode' || item.tool_calls?.some(call => call.function.name === 'exit_plan_mode')) {
       handoff = true;
     }
-    if (pending || item.type === 'reasoning' || item.type === 'message' || toolAttachmentKind(items[index + 1])) continue;
+    const next = items[index + 1];
+    const followsTool = item.role === 'assistant' || item.role === 'tool' || item.type === 'function_call_output';
+    const nextAttachment = toolAttachmentKind(next) && (followsTool || unpairedToolOutputOffset(next) === undefined);
+    if (pending || item.type === 'reasoning' || item.type === 'message' || nextAttachment) continue;
     const instruction = item.role === 'system' || item.role === 'developer' || updates.has(item.content);
     const user = !instruction && item.role === 'user' && toolAttachmentKind(item) !== 'tool';
     groups.push({ start, end: index + 1, tokens, handoff, instruction, user });
@@ -63,10 +66,17 @@ function oversized() {
   return new Error('编排执行上下文不足以容纳系统指令、工具和当前任务。请调大“编排执行”上限或减小本轮输入。');
 }
 
+function toolOutputField(item) {
+  if (item.type === 'function_call_output') return 'output';
+  if (item.role === 'tool' || unpairedToolOutputOffset(item) !== undefined) return 'content';
+}
+
 function excerpt(item, size) {
-  const field = item.role === 'tool' ? 'content' : 'output';
-  const text = item[field];
-  return { ...item, [field]: text.slice(0, size) + TRUNCATED + text.slice(-size) };
+  const field = toolOutputField(item);
+  const offset = unpairedToolOutputOffset(item) ?? 0;
+  const prefix = item[field].slice(0, offset);
+  const text = item[field].slice(offset);
+  return { ...item, [field]: prefix + text.slice(0, size) + TRUNCATED + text.slice(-size) };
 }
 
 // Only shorten tool output if a required exchange would otherwise fail. Never
@@ -78,11 +88,13 @@ function fitRequired(items, required, room) {
   for (const { start, end } of required) {
     for (let i = start; i < end; i++) {
       const item = items[i];
-      if (item.role !== 'tool' && item.type !== 'function_call_output') continue;
-      const value = item.role === 'tool' ? item.content : item.output;
-      if (typeof value !== 'string' || value.length < 1024) continue;
+      const field = toolOutputField(item);
+      const value = field && item[field];
+      if (typeof value !== 'string') continue;
+      const length = value.length - (unpairedToolOutputOffset(item) ?? 0);
+      if (length < 1024) continue;
       const before = itemTokens(item);
-      let size = Math.floor(value.length / 4);
+      let size = Math.floor(length / 4);
       while (size > 256 && before - itemTokens(excerpt(item, size)) < -room) size = Math.floor(size / 2);
       room += before - itemTokens(excerpt(item, size));
       excerpts.set(i, size);

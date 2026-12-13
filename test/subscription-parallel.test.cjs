@@ -61,11 +61,11 @@ function fixture() {
 const withoutTools = { tools: [] };
 const disabledTools = { toolConfig: { functionCallingConfig: { mode: 'NONE' } } };
 
-for (const [label, options, expectedParallel] of [
-  ['a request without tools', withoutTools, undefined],
-  ['a request with tools disabled', disabledTools, false],
-  ['a checkpoint without tools of its own', { requestType: 'checkpoint', ...withoutTools }, false],
-  ['a checkpoint with its own tool', { requestType: 'checkpoint' }, false],
+for (const [label, options] of [
+  ['a request without tools', withoutTools],
+  ['a request with tools disabled', disabledTools],
+  ['a checkpoint without tools of its own', { requestType: 'checkpoint', ...withoutTools }],
+  ['a checkpoint with its own tool', { requestType: 'checkpoint' }],
 ]) {
   test(`does not disable future parallel calls after ${label} omits tool IDs`, async () => {
     const send = fixture();
@@ -74,7 +74,7 @@ for (const [label, options, expectedParallel] of [
     const following = await send(toolHistory());
 
     assert.equal(initial.parallel_tool_calls, undefined);
-    assert.equal(auxiliary.parallel_tool_calls, expectedParallel);
+    assert.equal(auxiliary.parallel_tool_calls, undefined);
     assert.equal(following.parallel_tool_calls, undefined);
   });
 }
@@ -88,7 +88,7 @@ test('ignores missing IDs in a request whose allowlist contains no callable tool
   assert.equal((await send(toolHistory())).parallel_tool_calls, undefined);
 });
 
-test('keeps a normal request with a missing result ID serial after compaction in the same session', async () => {
+test('keeps a uniquely attributable tool result without an ID and allows future parallel calls', async () => {
   const send = fixture();
   const initial = await send(toolHistory());
   const missingId = await send(toolHistory({ omitResultId: true }));
@@ -98,8 +98,8 @@ test('keeps a normal request with a missing result ID serial after compaction in
   const unrelated = await send(compacted, { sessionId: 'another-chat' });
 
   assert.equal(initial.parallel_tool_calls, undefined);
-  assert.equal(missingId.parallel_tool_calls, false);
-  assert.equal(checkpoint.parallel_tool_calls, false);
-  assert.equal(following.parallel_tool_calls, false);
+  assert.equal(missingId.parallel_tool_calls, undefined);
+  assert.equal(checkpoint.parallel_tool_calls, undefined);
+  assert.equal(following.parallel_tool_calls, undefined);
   assert.equal(unrelated.parallel_tool_calls, undefined);
 });

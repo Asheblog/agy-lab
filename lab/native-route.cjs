@@ -10,7 +10,6 @@ const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-mode
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
-const { hasStrippedToolIds } = require('./tool-history.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
@@ -109,6 +108,7 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
         },
       });
       if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
+      if (outcome?.singleToolCall) result.sessionSingleTool = true;
       if (outcome?.recoveredTerminal) result.recoveredTerminal = true;
       if (outcome?.recoveredToolCalls) {
         result.recoveredToolCalls = (result.recoveredToolCalls ?? 0) + outcome.recoveredToolCalls;
@@ -161,25 +161,6 @@ function createNativeRoute({
 }) {
   const hostStreamRetries = new Map();
   const executorWindows = includeOrchestratorExec ? new ExecutorWindows() : undefined;
-  const strippedToolIdSessions = new Set();
-  function tracksStrippedToolIds(sessionId, request, requestType) {
-    const calling = request.toolConfig?.functionCallingConfig;
-    if (!sessionId) return false;
-    const known = strippedToolIdSessions.has(sessionId);
-    // An auxiliary request can carry a reduced copy of the history. Responses still
-    // checks that copy for missing IDs, but it cannot establish a session-wide limit.
-    if (requestType === 'checkpoint' || calling?.mode === 'NONE') return known;
-    if (!known && !hasStrippedToolIds(request)) return false;
-    const tools = declaredToolNames(request);
-    if (!tools.size || (calling?.allowedFunctionNames?.length &&
-        !calling.allowedFunctionNames.some(name => tools.has(name)))) return known;
-    strippedToolIdSessions.delete(sessionId);
-    strippedToolIdSessions.add(sessionId);
-    if (strippedToolIdSessions.size > MAX_TRACKED_RETRY_KEYS) {
-      strippedToolIdSessions.delete(strippedToolIdSessions.values().next().value);
-    }
-    return true;
-  }
 
   function allowHostStreamRetry(fingerprint) {
     const now = performance.now();
@@ -246,13 +227,12 @@ function createNativeRoute({
     }
     if (controller.signal.aborted) return;
     const { request, offered, diagnostics } = prepared;
-    const singleToolCall = tracksStrippedToolIds(sessionId, original, envelope.requestType);
-    const cache = { ...prepared.cache, ...(singleToolCall ? { singleToolCall: true } : {}) };
+    const cache = { ...prepared.cache };
     const lastUpdate = cache.historyUpdates?.at(-1);
     const systemUpdate = lastUpdate?.after === (request.contents?.length ?? 0);
     const result = {
       subscription: connection.authType === 'siwc',
-      sessionSingleTool: singleToolCall,
+      sessionSingleTool: false,
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
       session: sessionId ? digest(sessionId).slice(0, 8) : null,
       providerModel: connection.model,

@@ -6,12 +6,11 @@ const { RESPONSE_SERVICE_TIERS, requestServiceTier } = require('./subscription-s
 
 const {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, responseMetadataTracker,
-  requestProviderStream, clientHeaders, generationSession,
+  requestProviderStream, clientHeaders, generationSession, latestToolBatchUnpaired,
 } = require('./provider-wire.cjs');
 const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
 const { isTransientStreamError } = require('./provider-transport.cjs');
 const { generateResponses } = require('./responses.cjs');
-const { hasStrippedToolIds } = require('./tool-history.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
 
 // `cache.historyUpdates` inserts prompt and tool availability updates at history boundaries.
@@ -47,7 +46,7 @@ function requestFor(connection, request, reasoningEffort, cache = {}, serviceTie
   if (reasoningEffort !== undefined) payload.reasoning_effort = reasoningEffort;
   if (tools.length) {
     payload.tools = tools;
-    if (calling?.mode !== 'NONE' && (cache.singleToolCall || hasStrippedToolIds(request))) {
+    if (calling?.mode !== 'NONE' && connection.baseUrl && isOfficialOpenAI(connection) && latestToolBatchUnpaired(messages)) {
       payload.parallel_tool_calls = false;
     }
     // Luna's Chat Completions API accepts function tools only with reasoning disabled.
@@ -129,10 +128,11 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
   let emptyStop = false;
   let serviceTier;
   // After delivery of a valid finish, only usage and the optional [DONE] remain.
+  const awaitingTrailer = () => finished;
   const acceptReadFailure = error => finished && !emptyStop &&
     (isTransientStreamError(error) || error?.code === 'MODEL_STREAM_IDLE_TIMEOUT');
   const recoverTerminalFrame = (frame, error) => acceptReadFailure(error) && completeTrailer(frame);
-  for await (const data of sseData(response.body, { signal, acceptReadFailure, recoverTerminalFrame })) {
+  for await (const data of sseData(response.body, { signal, acceptReadFailure, recoverTerminalFrame, awaitingTrailer })) {
     if (data === '[DONE]') {
       sawDone = true;
       break;

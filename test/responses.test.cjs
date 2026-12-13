@@ -122,7 +122,7 @@ test('streams tool calls and replays encrypted reasoning with tool results', asy
   assert.equal(received[0].payload.parallel_tool_calls, undefined);
   assert.equal(received[0].payload.tools[0].parameters.properties.path.type, 'string');
   assert.equal(received[0].payload.tool_choice, 'required');
-  assert.equal(received[1].payload.parallel_tool_calls, false);
+  assert.equal(received[1].payload.parallel_tool_calls, undefined);
   assert.deepEqual(received[1].payload.input.slice(-4), [
     reasoning,
     priorMessage,
@@ -859,7 +859,7 @@ test('restores interleaved Responses commentary after the host merges parallel c
   ]);
 });
 
-test('allows parallel tool calls when IDs are intact and falls back only when history strips IDs', () => {
+test('allows parallel tools when history is attributable and preserves ambiguous history as data', () => {
   const { requestFor } = require('../lab/responses.cjs');
   const tools = [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }];
   const first = providerReadCall(1, '{"path":"a.txt"}');
@@ -897,7 +897,10 @@ test('allows parallel tool calls when IDs are intact and falls back only when hi
     delete strippedBoth.contents[1].parts[2].functionCall.id;
     delete strippedBoth.contents[2].parts[0].functionResponse.id;
     delete strippedBoth.contents[2].parts[1].functionResponse.id;
-    assert.throws(() => requestFor(connection, strippedBoth, 'high'), /ambiguous tool results/);
+    const stripped = requestFor(connection, strippedBoth, 'high');
+    assert.equal(stripped.parallel_tool_calls, false);
+    assert.equal(stripped.input.some(item => item.type === 'reasoning' || item.type?.startsWith('function_call')), false);
+    assert.match(stripped.input.at(-1).content, /file B.*file A/);
     const strippedResult = {
       tools,
       contents: [
@@ -906,7 +909,7 @@ test('allows parallel tool calls when IDs are intact and falls back only when hi
         { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { content: 'file A' } } }] },
       ],
     };
-    assert.equal(requestFor(connection, strippedResult, 'high').parallel_tool_calls, false);
+    assert.equal(requestFor(connection, strippedResult, 'high').parallel_tool_calls, undefined);
   }
 });
 

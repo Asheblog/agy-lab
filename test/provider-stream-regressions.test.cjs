@@ -68,6 +68,42 @@ test('SSE has an idle deadline, with a fresh allowance for each read', async con
   assert.equal(cancelled, true);
 });
 
+test('a native turn can wait for long reasoning before headers and between events without replay', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const { signal } = new AbortController();
+  const provider = Promise.withResolvers();
+  const headers = Promise.withResolvers();
+  let sends = 0;
+  let source;
+  const result = requestProviderStream('https://example.invalid/', { signal }, {
+    fetch: (_url, init) => { sends++; assert.equal(init.signal, signal); return provider.promise; },
+    onResponseHeaders: headers.resolve,
+  }, async response => Array.fromAsync(responseFrames(response, { signal })));
+  context.mock.timers.tick(20 * 60_000);
+  provider.resolve(new Response(new ReadableStream({
+    start(controller) { source = controller; source.enqueue(Buffer.from('data: thinking\n\n')); },
+  }), { headers: sseHeaders }));
+  await headers.promise;
+  await nextTurn();
+  context.mock.timers.tick(20 * 60_000);
+  source.enqueue(Buffer.from('data: complete\n\n'));
+  source.close();
+  assert.deepEqual((await result).map(frame => frame.data), ['thinking', 'complete']);
+  assert.equal(sends, 1);
+});
+
+test('cancelling a native turn releases a silent stream even if its source ignores the signal', async () => {
+  const controller = new AbortController();
+  let cancelled = false;
+  const stream = new ReadableStream({ cancel() { cancelled = true; } });
+  const frames = responseFrames(new Response(stream, { headers: sseHeaders }), { signal: controller.signal });
+  const read = assert.rejects(frames.next(), /caller left/);
+  await nextTurn();
+  controller.abort(new Error('caller left'));
+  await read;
+  assert.equal(cancelled, true);
+});
+
 test('a stalled 429 body is cancelled and the response status and request ID are kept', async context => {
   context.mock.timers.enable({ apis: ['setTimeout'] });
   let cancelled = false;
@@ -103,11 +139,12 @@ test('an upstream response header timeout aborts the fetch without replaying it'
   assert.equal(sends, 1);
 });
 
-for (const tail of ['reset', 'service error', 'service error before reset', 'cancel']) {
+for (const tail of ['reset', 'stalled trailer', 'service error', 'service error before reset', 'cancel']) {
   test(`Chat Completions handles ${tail} after forwarding a complete tool call`, async context => {
     let source;
     let sends = 0;
     const controller = new AbortController();
+    if (tail === 'stalled trailer') context.mock.timers.enable({ apis: ['setTimeout'] });
     mockUpstream(context, () => {
       sends++;
       return new Response(new ReadableStream({
@@ -141,7 +178,12 @@ for (const tail of ['reset', 'service error', 'service error before reset', 'can
         if (tail === 'cancel') controller.abort(new Error('fixture cancelled'));
       },
     });
-    if (tail === 'reset') await generation;
+    if (tail === 'stalled trailer') {
+      await nextTurn();
+      assert.equal(chunks.length, 1);
+      context.mock.timers.tick(10_000);
+      await generation;
+    } else if (tail === 'reset') await generation;
     else await assert.rejects(generation, tail.startsWith('service error') ? /explicit fixture error/ : /fixture cancelled/);
     assert.equal(chunks.length, 1);
     assert.deepEqual(chunks[0].candidates[0].content.parts[0].functionCall.args, { path: 'fixture' });
