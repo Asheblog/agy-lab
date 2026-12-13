@@ -153,8 +153,8 @@ function linkFixture() {
   return { root, home };
 }
 
-function runLinkScript(home) {
-  execFileSync('sh', ['-c', LINK_SCRIPT, 'sh'], { env: { ...process.env, HOME: home } });
+function runLinkScript(home, env = {}) {
+  execFileSync('sh', ['-c', LINK_SCRIPT, 'sh'], { env: { ...process.env, HOME: home, ...env } });
 }
 
 function createOriginals(home) {
@@ -238,6 +238,29 @@ test('LINK_SCRIPT preserves original symlinks with unavailable targets', posixOn
   runLinkScript(home);
   assert.equal(fs.readlinkSync(original), external);
   assert.equal(fs.readFileSync(lab, 'utf8'), 'Original rules');
+});
+
+test('LINK_SCRIPT preserves both Skills directories when the original is created during seeding', posixOnly, context => {
+  const { root, home } = linkFixture();
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const original = path.join(home, '.gemini/skills');
+  const lab = path.join(home, '.agy-lab/gemini/skills');
+  fs.mkdirSync(lab, { recursive: true });
+  fs.writeFileSync(path.join(lab, 'local.txt'), 'Lab skill');
+  const commands = path.join(root, 'bin');
+  fs.mkdirSync(commands);
+  fs.writeFileSync(path.join(commands, 'mv'), `#!/bin/sh
+if [ "$2" = "$HOME/.agy-lab/gemini/skills" ]; then
+  mkdir "$HOME/.gemini/skills"
+  printf 'Original skill' > "$HOME/.gemini/skills/original.txt"
+fi
+exec /bin/mv "$@"
+`, { mode: 0o755 });
+
+  runLinkScript(home, { PATH: commands + path.delimiter + process.env.PATH });
+  assert.equal(fs.lstatSync(lab).isDirectory(), true);
+  assert.equal(fs.readFileSync(path.join(lab, 'local.txt'), 'utf8'), 'Lab skill');
+  assert.deepEqual(fs.readdirSync(original), ['original.txt']);
 });
 
 test('marks WSL active as soon as server preparation starts', async context => {

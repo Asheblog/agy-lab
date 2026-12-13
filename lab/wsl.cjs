@@ -11,7 +11,10 @@ for rel in GEMINI.md skills config/skills; do
   if [ ! -e "$src" ]; then
     [ ! -L "$src" ] || continue
     if [ -e "$dst" ] && [ ! -L "$dst" ]; then
-      mkdir -p "$(dirname "$src")" && mv -n "$dst" "$src" && [ ! -e "$dst" ] || continue
+      # Both entries have the same basename. Name the parent so mv cannot nest
+      # the Lab copy inside a Skills directory built by another app.
+      parent=$(dirname "$src")
+      mkdir -p "$parent" && mv -n "$dst" "$parent/" && [ ! -e "$dst" ] || continue
     elif [ "$rel" != GEMINI.md ]; then mkdir -p "$src" || continue
     else continue
     fi
