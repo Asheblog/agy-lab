@@ -151,7 +151,9 @@ function inputFor(request, historyUpdates, updateRole, stringifyToolValue) {
       continue;
     }
     if (message.role !== 'assistant') {
-      input.push({ role: message.role, content: inputContent(message.content) });
+      // Retain the locally constructed message's attachment provenance.
+      message.content = inputContent(message.content);
+      input.push(message);
       continue;
     }
     let content = message.content;

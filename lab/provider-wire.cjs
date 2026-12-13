@@ -163,10 +163,19 @@ function systemInstructionText(parts) {
   return compactContent(parsed);
 }
 
+// Tool attachments travel as user content in both APIs. Keep their origin local
+// so the executor can retain the entire exchange without changing the wire format.
+const toolAttachments = new WeakMap();
+
+function toolAttachmentKind(message) {
+  return toolAttachments.get(message);
+}
+
 function messagesFor(request, historyUpdates = [], updateRole = 'user', stringifyToolValue = JSON.stringify) {
   const messages = [];
   const pendingCalls = [];
   const pendingUserParts = [];
+  let pendingAttachments = 0;
   let callNumber = 0;
   if (request.systemInstruction?.parts?.length) {
     messages.push({ role: 'system', content: systemInstructionText(request.systemInstruction.parts) });
@@ -180,12 +189,21 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
     const value = result.response;
     const content = typeof value === 'string' ? value : stringifyToolValue(value ?? {});
     messages.push({ role: 'tool', tool_call_id: call.id, content });
-    if (result.parts?.length) pendingUserParts.push(...contentParts(result.parts));
+    if (result.parts?.length) {
+      pendingUserParts.push(...contentParts(result.parts));
+      pendingAttachments += result.parts.length;
+    }
   }
 
   function flushUserParts() {
     if (pendingCalls.length || !pendingUserParts.length) return;
-    messages.push({ role: 'user', content: compactContent(pendingUserParts.splice(0)) });
+    const message = { role: 'user', content: compactContent(pendingUserParts) };
+    if (pendingAttachments) {
+      toolAttachments.set(message, pendingAttachments === pendingUserParts.length ? 'tool' : 'mixed');
+    }
+    messages.push(message);
+    pendingUserParts.length = 0;
+    pendingAttachments = 0;
   }
 
   const contents = request.contents || [];
@@ -465,5 +483,5 @@ function responseMetadataTracker(fallbackModel) {
 
 module.exports = {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
-  requestProviderStream, clientHeaders, generationSession, modelThoughtKind, plainSystemInstructionText,
+  requestProviderStream, clientHeaders, generationSession, modelThoughtKind, plainSystemInstructionText, toolAttachmentKind,
 };

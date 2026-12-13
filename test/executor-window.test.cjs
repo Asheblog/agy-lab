@@ -8,7 +8,8 @@ const { createNativeRoute } = require('../lab/native-route.cjs');
 const { SlotTable } = require('../lab/native-models.cjs');
 const { SignatureStore } = require('../lab/native-signatures.cjs');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
-const { generate } = require('../lab/provider.cjs');
+const { generate, requestFor: chatRequest } = require('../lab/provider.cjs');
+const { requestFor: responsesRequest } = require('../lab/responses.cjs');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 
 const system = { role: 'developer', content: 'Work on the assigned task.' };
@@ -18,6 +19,61 @@ const history = Array.from({ length: 20 }, (_, i) => ({ role: 'assistant', conte
 const bind = (windows, result = {}, extra) =>
   windows.bind({ session: 'one', model: 'worker', limit: 8000, result, ...extra });
 const request = (role, text) => ({ role, parts: [{ text }] });
+
+const image = { inlineData: { mimeType: 'image/png', data: 'iVBORw0KGgo=' } };
+const call = name => ({ functionCall: { id: name, name, args: {} } });
+const resultPart = (name, response, parts) => ({ functionResponse: { id: name, name, response, parts } });
+const modelParts = (...parts) => ({ role: 'model', parts });
+const connection = { model: 'fixture', baseUrl: 'https://api.openai.com/v1' };
+
+test('executor keeps the latest user instruction and the whole image tool exchange on both APIs', () => {
+  const input = {
+    systemInstruction: request('system', 'RULES '.repeat(2700)),
+    contents: [
+      request('user', 'Original assignment'),
+      modelParts(call('exit_plan_mode')),
+      modelParts(resultPart('exit_plan_mode', 'Review the deployment path in staging. '.repeat(400))),
+      request('user', 'Deploy only in staging'),
+      modelParts(call('open_artifact')),
+      modelParts(resultPart('open_artifact', 'see attachment', [image])),
+    ],
+  };
+  for (const [build, field] of [[chatRequest, 'messages'], [responsesRequest, 'input']]) {
+    const full = build(connection, input)[field];
+    const result = {};
+    const limited = build(connection, input, undefined, { executorWindow: bind(new ExecutorWindows(), result) });
+    assert.equal(result.executorWindow.shortened, true);
+    assert.ok(result.executorWindow.estimatedTokens <= 8000);
+    assert.deepEqual(limited[field].slice(-4), full.slice(-4));
+    assert.match(JSON.stringify(limited), /Deploy only in staging/);
+  }
+});
+
+test('parallel tool attachments stay with their batch, including when mixed with user input', () => {
+  const attachment = { inlineData: { mimeType: 'text/plain', data: Buffer.from('tool file').toString('base64') } };
+  const contents = [
+    request('user', 'Original task ' + 'a'.repeat(12000)),
+    modelParts(call('first_tool'), call('second_tool')),
+    modelParts(resultPart('second_tool', 'second result', [attachment])),
+    modelParts(resultPart('first_tool', 'first result')),
+    ...history.map(item => request('model', item.content)),
+  ];
+  for (const build of [chatRequest, responsesRequest]) {
+    const windows = new ExecutorWindows();
+    const send = items => JSON.stringify(build(connection, { contents: items }, undefined, { executorWindow: bind(windows) }));
+    const plain = send(contents);
+    assert.match(plain, /Original task/);
+    assert.doesNotMatch(plain, /tool file|first_tool|second_tool|first result|second result/);
+    const mixed = send(contents.toSpliced(3, 0, request('user', 'Updated task')));
+    for (const part of ['tool file', 'first_tool', 'second_tool', 'first result', 'second result', 'Updated task']) {
+      assert.ok(mixed.includes(part), part);
+    }
+    const own = send([...contents, { role: 'user', parts: [image, { text: 'Review my image' }] }]);
+    assert.match(own, /Review my image/);
+    assert.ok(own.includes(image.inlineData.data));
+    assert.doesNotMatch(own, /tool file|first_tool|second_tool/);
+  }
+});
 
 test('the planner receives the entire trajectory again after a long execution handoff', async t => {
   const sent = [];

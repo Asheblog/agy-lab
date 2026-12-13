@@ -3,6 +3,7 @@
 // Only shorten the outgoing executor payload. The original trajectory, signature
 // positions and planner's checkpoint are owned by the host and must remain intact.
 const { digest } = require('./prefix-shape.cjs');
+const { toolAttachmentKind } = require('./provider-wire.cjs');
 
 const MAX_WINDOWS = 100;
 const NOTICE = Object.freeze({ role: 'user', content: '[Earlier execution history was shortened locally. Verify missing details before acting.]' });
@@ -29,6 +30,10 @@ function total(items) {
   return items.reduce((sum, item) => sum + itemTokens(item), 0);
 }
 
+function windowDigest(tools, items) {
+  return digest(tools, items, items.map(toolAttachmentKind));
+}
+
 // Chat Completions stores a batch in one assistant message. Responses can put
 // reasoning, messages and parallel calls before the corresponding outputs.
 function exchanges(items, updates) {
@@ -42,9 +47,10 @@ function exchanges(items, updates) {
     if (item.name === 'exit_plan_mode' || item.tool_calls?.some(call => call.function.name === 'exit_plan_mode')) {
       handoff = true;
     }
-    if (pending || item.type === 'reasoning' || item.type === 'message') continue;
+    if (pending || item.type === 'reasoning' || item.type === 'message' || toolAttachmentKind(items[index + 1])) continue;
     const instruction = item.role === 'system' || item.role === 'developer' || updates.has(item.content);
-    groups.push({ start, end: index + 1, tokens, handoff, instruction, user: !instruction && item.role === 'user' });
+    const user = !instruction && item.role === 'user' && toolAttachmentKind(item) !== 'tool';
+    groups.push({ start, end: index + 1, tokens, handoff, instruction, user });
     start = index + 1;
     tokens = 0;
     handoff = false;
@@ -184,12 +190,12 @@ class ExecutorWindows {
         const toolTokens = estimate([payload.tools, payload.tool_choice]);
         const previous = key && this.sessions.get(key);
         const matches = previous && items.length >= previous.length &&
-          digest(payload.tools, items.slice(0, previous.length)) === previous.hash;
+          windowDigest(payload.tools, items.slice(0, previous.length)) === previous.hash;
         const { input, tokens, window } = fit(items, toolTokens, limit, matches ? previous : undefined, updates);
         result.executorWindow = { limit, estimatedTokens: tokens, originalItems: items.length,
           sentItems: input.length, shortened: Boolean(window) };
         if (key) {
-          current = { hash: digest(payload.tools, items), length: items.length, toolTokens, window };
+          current = { hash: windowDigest(payload.tools, items), length: items.length, toolTokens, window };
           this.sessions.delete(key);
           this.sessions.set(key, current);
           if (this.sessions.size > MAX_WINDOWS) this.sessions.delete(this.sessions.keys().next().value);
