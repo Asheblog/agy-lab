@@ -10,7 +10,7 @@ const { createProxyRequestPool } = require('./proxy-transport.cjs');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
 const { readBody, MAX_BODY, MAX_REQUEST_BODY, WSL_GENERATION_CONNECTION } = require('./http-body.cjs');
 const { DEFAULT_SPOOL_THRESHOLD, readGenerationBody, reportSpoolCleanupError } = require('./generation-body.cjs');
-const { readCompressedGeneration } = require('./compressed-generation.cjs');
+const { MAX_COMPRESSED_GENERATION_BODY, readCompressedGeneration } = require('./compressed-generation.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
@@ -336,6 +336,7 @@ async function startCloudProxy({
   observeNativeCache = false,
   maxRequestBody = MAX_REQUEST_BODY,
   maxInMemoryRequestBody = Math.min(DEFAULT_SPOOL_THRESHOLD, maxRequestBody),
+  maxCompressedGenerationBody = MAX_COMPRESSED_GENERATION_BODY,
   spoolDir,
 }) {
   const upstreamUrl = new URL(upstream);
@@ -400,7 +401,7 @@ async function startCloudProxy({
     const options = { external, sampleLimit, externalLimit: maxRequestBody, memoryLimit: maxInMemoryRequestBody, spoolDir };
     let payload;
     const upload = encoding && encoding !== 'identity'
-      ? readCompressedGeneration(request, encoding, options)
+      ? readCompressedGeneration(request, encoding, { ...options, nativeLimit: maxCompressedGenerationBody })
       : readGenerationBody(request, options);
     activeUploads.set(request, upload);
     try {

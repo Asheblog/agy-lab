@@ -384,6 +384,7 @@ function createGenerationBuffer({ memoryLimit, spoolDir, declared, limit = Infin
   let spool;
 
   return {
+    get size() { return size; },
     async append(chunk) {
       size += chunk.length;
       if (size > limit || declared > limit) throw bodyTooLargeError();
@@ -408,46 +409,50 @@ function createGenerationBuffer({ memoryLimit, spoolDir, declared, limit = Infin
   };
 }
 
-// Reads a JSON generation request, staying in RAM up to `memoryLimit` and spilling larger
-// uploads to a private temp file. External models remain capped at `externalLimit`; Google
-// uncompressed models are not capped so large files forward like the original app.
-async function readGenerationBody(request, {
-  external,
-  externalLimit = MAX_REQUEST_BODY,
-  memoryLimit = Math.min(DEFAULT_SPOOL_THRESHOLD, externalLimit),
-  spoolDir,
-  hardLimit,
+async function scanGenerationBody(request, {
+  external, externalLimit = MAX_REQUEST_BODY, sizeLimit, onChunk,
 } = {}) {
   const declared = Number(request.headers?.['content-length']);
   const scanner = createJsonModelScanner();
-  const buffer = createGenerationBuffer({ memoryLimit, spoolDir, declared, limit: hardLimit });
   let size = 0;
 
-  const isOversizedExternal = () => {
+  // Keep the inbound request open long enough to deliver an early 413.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (sizeLimit && size > sizeLimit()) throw bodyTooLargeError();
+    scanner.push(chunk);
     const candidate = scanner.topLevelModel();
-    return Boolean(candidate && external?.matches(candidate) && (declared > externalLimit || size > externalLimit));
-  };
+    if ((declared > externalLimit || size > externalLimit) && candidate && external?.matches(candidate)) {
+      throw bodyTooLargeError();
+    }
+    if (onChunk) await onChunk(chunk, size, candidate);
+  }
+  if (request.complete === false) {
+    throw Object.assign(new Error('Request aborted'), { code: 'REQUEST_ABORTED' });
+  }
+  const result = scanner.finish();
+  if (size > externalLimit && result.valid && external?.matches(result.model)) throw bodyTooLargeError();
+  return { ...result, size };
+}
 
+// Spool larger bodies while identifying the destination. Uncompressed Google
+// requests can exceed the external model cap without buffering the body in RAM.
+async function readGenerationBody(request, {
+  external, externalLimit = MAX_REQUEST_BODY, memoryLimit = Math.min(DEFAULT_SPOOL_THRESHOLD, externalLimit),
+  spoolDir, hardLimit,
+} = {}) {
+  const declared = Number(request.headers?.['content-length']);
+  const buffer = createGenerationBuffer({ memoryLimit, spoolDir, declared, limit: hardLimit });
   try {
-    // Keep the inbound request open long enough to send a 413 if it turns out to be an
-    // oversized external model request.
-    for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-      scanner.push(chunk);
-      size += chunk.length;
-      if (isOversizedExternal()) throw bodyTooLargeError();
-      await buffer.append(chunk);
-    }
-    if (request.complete === false) {
-      throw Object.assign(new Error('Request aborted'), { code: 'REQUEST_ABORTED' });
-    }
-    const { model, valid, overflowed } = scanner.finish();
-    const matchedExternal = Boolean(valid && external?.matches(model));
-    if (matchedExternal && size > externalLimit) throw bodyTooLargeError();
-    return { ...buffer.finish(), model, valid, overflowed };
+    const model = await scanGenerationBody(request, { external, externalLimit, onChunk: buffer.append });
+    return { ...buffer.finish(), ...model };
   } catch (error) {
     await buffer.close();
     throw error;
   }
 }
 
-module.exports = { DEFAULT_SPOOL_THRESHOLD, createGenerationBuffer, createJsonModelScanner, readGenerationBody, reportSpoolCleanupError };
+module.exports = {
+  DEFAULT_SPOOL_THRESHOLD, createGenerationBuffer, createJsonModelScanner, scanGenerationBody,
+  readGenerationBody, reportSpoolCleanupError,
+};

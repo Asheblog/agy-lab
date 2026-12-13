@@ -2,6 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -326,7 +327,8 @@ test('classifies compressed Google and external generations and keeps Google byt
   }, { maxRequestBody: 1024, maxInMemoryRequestBody: 32, spoolDir });
   const endpoint = '/v1internal:streamGenerateContent';
 
-  for (const [encoding, compress] of [['gzip', gzipSync], ['br', brotliCompressSync], ['deflate', deflateSync]]) {
+  const encodings = [['gzip', gzipSync], ['x-gzip', gzipSync], ['br', brotliCompressSync], ['deflate', deflateSync]];
+  for (const [encoding, compress] of encodings) {
     const headers = { 'content-type': 'application/json', 'content-encoding': encoding };
     const googleBytes = compress(JSON.stringify({ request: { model: 'gemini-a', contents: ['g'.repeat(256)] } }));
     const google = await fetch(proxy.url + endpoint, { method: 'POST', headers, body: googleBytes });
@@ -339,8 +341,65 @@ test('classifies compressed Google and external generations and keeps Google byt
     assert.equal(await response.text(), 'external');
     assert.deepEqual(handle.mock.calls.at(-1).arguments[0], external);
   }
-  assert.equal(received.length, 3);
-  assert.equal(handle.mock.callCount(), 3);
+  assert.equal(received.length, encodings.length);
+  assert.equal(handle.mock.callCount(), encodings.length);
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+});
+
+test('spools the original compressed Google upload above both external limits', async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-google-compressed-large-'));
+  context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
+  const externalLimit = 1024;
+  const handle = context.mock.fn((_value, response) => response.end('external'));
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), {
+    matches: model => model === 'agy-ext-test', handle,
+  }, { maxRequestBody: externalLimit, maxInMemoryRequestBody: 32, spoolDir });
+  const url = proxy.url + '/v1internal:streamGenerateContent';
+  const headers = { 'content-type': 'application/json', 'content-encoding': 'gzip' };
+  const attachment = randomBytes(4096).toString('base64');
+  const google = JSON.stringify({ model: 'gemini-a', request: { inlineData: attachment } });
+  const bytes = gzipSync(google);
+  assert.ok(Buffer.byteLength(google) > externalLimit);
+  assert.ok(bytes.length > externalLimit);
+
+  let spools = 0;
+  const open = fs.promises.open.bind(fs.promises);
+  context.mock.method(fs.promises, 'open', (file, ...args) => {
+    if (path.dirname(file) === spoolDir) spools++;
+    return open(file, ...args);
+  });
+  const response = await fetch(url, { method: 'POST', headers, body: bytes });
+  assert.equal(await response.text(), 'upstream');
+  assert.deepEqual(received[0].body, bytes);
+  assert.equal(received[0].headers['content-encoding'], 'gzip');
+  assert.equal(spools, 1, 'only the compressed wire body needs a temporary file');
+
+  const lateModel = JSON.stringify({ request: { inlineData: 'x'.repeat(4096), model: 'gemini-a' } });
+  const lateBytes = gzipSync(lateModel);
+  assert.ok(Buffer.byteLength(lateModel) > externalLimit && lateBytes.length < externalLimit);
+  const late = await fetch(url, { method: 'POST', headers, body: lateBytes });
+  assert.equal(await late.text(), 'upstream');
+  assert.deepEqual(received[1].body, lateBytes);
+  assert.equal(handle.mock.callCount(), 0);
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+});
+
+test('a later duplicate model field never sends a compressed external request upstream', async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-compressed-last-model-'));
+  context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
+  const handle = context.mock.fn((_value, response) => response.end('external'));
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), {
+    matches: model => model === 'agy-ext-test', handle,
+  }, { maxRequestBody: 64 * 1024, maxInMemoryRequestBody: 64, spoolDir });
+  // Spread the model fields across different decompressor chunks to exercise the early routing hint.
+  const padding = 'x'.repeat(32 * 1024);
+  const body = gzipSync(`{"model":"gemini-a","request":{"padding":"${padding}"},"model":"agy-ext-test"}`);
+  const response = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' }, body,
+  });
+  assert.equal(await response.text(), 'external');
+  assert.equal(received.length, 0);
+  assert.deepEqual(handle.mock.calls[0].arguments[0], { model: 'agy-ext-test', request: { padding } });
   assert.deepEqual(fs.readdirSync(spoolDir), []);
 });
 
@@ -353,15 +412,17 @@ test('rejects unsupported, corrupt, incomplete and over-limit compressed generat
   }, { maxRequestBody: 1024, maxInMemoryRequestBody: 32, spoolDir });
   const url = proxy.url + '/v1internal:streamGenerateContent';
   const valid = gzipSync('{"model":"gemini-a"}');
-  const oversized = gzipSync(JSON.stringify({ model: 'gemini-a', request: { contents: ['a'.repeat(2048)] } }));
+  const oversized = gzipSync(JSON.stringify({ model: 'agy-ext-test', request: { contents: ['a'.repeat(2048)] } }));
+  const paddedExternal = Buffer.concat([gzipSync('{"model":"agy-ext-test"}'), Buffer.alloc(2048)]);
   for (const [body, encoding, type, status] of [
     [valid, 'custom', 'application/json', 415],
     [valid, 'gzip', 'application/octet-stream', 415],
     [Buffer.from('invalid gzip'), 'gzip', 'application/json', 400],
     [valid.subarray(0, -2), 'gzip', 'application/json', 400],
+    [Buffer.concat([valid, Buffer.alloc(8)]), 'gzip', 'application/json', 400],
     [gzipSync('{"request":{}}'), 'gzip', 'application/json', 400],
     [oversized, 'gzip', 'application/json', 413],
-    [Buffer.alloc(2048), 'gzip', 'application/json', 413],
+    [paddedExternal, 'gzip', 'application/json', 413],
   ]) {
     const response = await fetch(url, { method: 'POST', headers: { 'content-type': type, 'content-encoding': encoding }, body });
     assert.equal(response.status, status);
@@ -370,6 +431,43 @@ test('rejects unsupported, corrupt, incomplete and over-limit compressed generat
   assert.equal(received.length, 0);
   assert.equal(handle.mock.callCount(), 0);
   assert.deepEqual(fs.readdirSync(spoolDir), []);
+});
+
+test('bounds compressed Google wire size, expanded size and expansion from a small input', async context => {
+  const externalLimit = 1024;
+  const nativeLimit = 512 * 1024;
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), {
+    matches: () => false,
+  }, { maxRequestBody: externalLimit, maxCompressedGenerationBody: nativeLimit });
+  const url = proxy.url + '/v1internal:streamGenerateContent';
+  const headers = { 'content-type': 'application/json', 'content-encoding': 'gzip' };
+  const padded = Buffer.concat([gzipSync('{"model":"gemini-a"}'), Buffer.alloc(nativeLimit)]);
+  const expandsBeyondRatio = gzipSync(JSON.stringify({ model: 'gemini-a', contents: 'x'.repeat(256 * 1024) }));
+  const expandsBeyondMaximum = gzipSync(JSON.stringify({ model: 'gemini-a', attachment: randomBytes(nativeLimit / 2).toString('base64'),
+    padding: 'x'.repeat(nativeLimit / 2) }));
+  assert.ok(expandsBeyondRatio.length * 128 + externalLimit < 256 * 1024);
+  assert.ok(expandsBeyondMaximum.length < nativeLimit);
+  for (const body of [padded, expandsBeyondRatio, expandsBeyondMaximum]) {
+    const response = await fetch(url, { method: 'POST', headers, body });
+    assert.equal(response.status, 413);
+    assert.equal((await response.json()).error.code, 413);
+  }
+  const chunked = await fetch(url, { method: 'POST', headers, body: Readable.from([padded]), duplex: 'half' });
+  assert.equal(chunked.status, 413);
+  assert.equal((await chunked.json()).error.code, 413);
+  assert.equal(received.length, 0);
+});
+
+test('an official-only proxy keeps opaque generation content and its encoding', async context => {
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'));
+  const body = Buffer.from([0x00, 0x01, 0x02, 0x03]);
+  const response = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+    method: 'POST', headers: { 'content-type': 'application/protobuf', 'content-encoding': 'fixture-encoding' }, body,
+  });
+  assert.equal(await response.text(), 'upstream');
+  assert.deepEqual(received[0].body, body);
+  assert.equal(received[0].headers['content-type'], 'application/protobuf');
+  assert.equal(received[0].headers['content-encoding'], 'fixture-encoding');
 });
 
 test('rejects an invalid compressed upload before its client finishes sending', { timeout: 5000 }, async context => {
