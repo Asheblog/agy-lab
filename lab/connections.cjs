@@ -261,7 +261,8 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
   for (const [model, details] of uniqueModels) {
     let row = rows.find(item => item.baseUrl === baseUrl && item.model === model && (item.authType === 'siwc') === isSiwc);
     if (!row) {
-      row = { id: randomUUID(), baseUrl, model };
+      // Only initialize a new model. A refetch must also preserve auto-detect and an empty selection.
+      row = { id: randomUUID(), baseUrl, model, effortOverride: [...REASONING_EFFORTS] };
       rows.push(row);
     }
     // A size the service reports fills only an unset one, so a user's choice survives a refetch.

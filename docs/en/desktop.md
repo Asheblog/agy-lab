@@ -24,7 +24,7 @@ You can also open **Accounts & Model Connections…** (*账号与模型连接…
    - **ChatGPT Subscription (Experimental)**: Click **Sign in with ChatGPT**, approve authorization and subscription sharing in your browser, then click **Fetch models** in the same section. Availability depends on account eligibility, authorization, and server support; uses shared subscription quota and never automatically falls back to API billing.
 3. Select models, click **Add selected** (*添加所选模型*), and **restart Lab** (adding or removing connections requires a restart). Models and reasoning levels appear in the native model picker and **Settings → Models → Orchestrator Settings**.
 
-On desktop `2.38.0` and `2.39.0`, restart Lab after enabling **Gemini API Key** in Settings. GPT and other Lab models remain available for ordinary local chats. Gemini uses the key in Settings. Lab models use their own connections. Switch models within the same conversation to retain its context. MCP and shell tools keep the current project's configuration and permissions.
+On desktop `2.38.0`–`2.40.0`, restart Lab after enabling **Gemini API Key** in Settings. GPT and other Lab models remain available for ordinary local chats. Gemini uses the key in Settings. Lab models use their own connections. Switch models within the same conversation to retain its context. MCP and shell tools keep the current project's configuration and permissions.
 
 **Orchestrator with a Gemini API key (experimental)** lets you use Gemini or a Lab model in either role on the local desktop. For example, open **Orchestrator**, select Gemini or another Lab model under **Orchestrator Model**, then choose GPT under **Executor Model**. Each role uses its own connection’s credentials and quota. Orchestrator-only models are available for both roles. Execution uses the connection’s Orchestrator context setting.
 
@@ -45,10 +45,10 @@ Lab uses the provider's reported input count for matching prefixes when availabl
 
 ### Reasoning Levels
 
-Determined in priority order: **Manual selection via Reasoning (*推理*) → Provider-reported levels → Built-in recognition by model name** (GPT / o-series, GLM 5.2+, DeepSeek V4, Kimi K3, Qwen4-Max / Qwen3.8, Doubao Seed 2.1, MiniMax M3.1 Flash, Grok 4.5+, Gemini 2.5+).
+New models start with all seven levels selected. Refreshing the model list preserves existing selections. If your provider only supports some levels, deselect the others under **Reasoning** or choose **Auto-detect**. Auto-detection uses provider-reported levels first and falls back to the model name (GPT / o-series, GLM 5.2+, DeepSeek V4, Kimi K3, Qwen4-Max / Qwen3.8, Doubao Seed 2.1, MiniMax M3.1 Flash, Grok 4.5+, Gemini 2.5+).
 
 - Selecting a level sends `reasoning_effort` in requests; **unchecking all levels** exposes the bare model without that parameter (useful for providers that reject it).
-- Restart Lab after changes; click **Reset to Auto** (*恢复自动识别*) to revert manual selections.
+- Restart Lab to apply changes.
 
 ### Orchestrator & Per-Conversation Role Picker
 

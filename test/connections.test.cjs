@@ -8,6 +8,8 @@ const path = require('node:path');
 const Module = require('node:module');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { speedsFor, supportsSpeed } = require('../lab/subscription-speed.cjs');
+const { REASONING_EFFORTS } = require('../lab/model-discovery.cjs');
+const { variantsFor } = require('../lab/native-models.cjs');
 
 test('offers API Fast based on model codes, including relay prefixes, not the endpoint', () => {
   const eligible = [
@@ -55,6 +57,29 @@ function desktopConnections(context) {
   return { connections, directory, electron };
 }
 
+test('new desktop models start with every effort selected without resetting earlier choices', context => {
+  const { connections, directory } = desktopConnections(context);
+  const baseUrl = 'https://gateway.test/v1';
+  const previous = { id: 'existing', baseUrl, model: 'custom', reasoningEfforts: ['low'] };
+  fs.writeFileSync(path.join(directory, 'model-connections.json'), JSON.stringify([previous]));
+  const models = [{ id: 'custom', reasoningEfforts: ['high'] }, { id: 'new' }];
+  const [existing, added] = connections.saveDiscoveredModels({ baseUrl, models });
+  const [subscription] = connections.saveDiscoveredModels({ authType: 'siwc', models });
+  const describe = id => connections.describeConnections().find(row => row.id === id);
+  assert.deepEqual(describe(existing.id).efforts, ['high']);
+  assert.equal(describe(existing.id).customEfforts, false);
+  for (const row of [added, subscription]) {
+    assert.deepEqual(describe(row.id).efforts, REASONING_EFFORTS);
+    assert.deepEqual(variantsFor(row).map(variant => variant.effort), REASONING_EFFORTS);
+  }
+  connections.setReasoningEfforts(added.id, []);
+  connections.saveDiscoveredModels({ baseUrl, models });
+  assert.deepEqual(describe(added.id).efforts, []);
+  connections.setReasoningEfforts(subscription.id, null);
+  connections.saveDiscoveredModels({ authType: 'siwc', models });
+  assert.deepEqual(describe(subscription.id).efforts, ['high']);
+});
+
 test('same-host GPT connections remain separately selectable in normal and Gemini key catalogues', context => {
   const { connections } = desktopConnections(context);
   const { SlotTable } = require('../lab/native-models.cjs');
@@ -69,6 +94,7 @@ test('same-host GPT connections remain separately selectable in normal and Gemin
       baseUrl: 'https://gateway.test/' + segment + '/v1', apiKey: segment,
       models: [{ id: 'gpt-6.2-sol', reasoningEfforts: ['high'] }],
     });
+    connections.setReasoningEfforts(row.id, ['high']);
     connections.setSubscriptionSpeed(row.id, 'fast', true);
     return row.id;
   };
@@ -137,7 +163,7 @@ test('adds discovered models with an existing connection credential', context =>
 
   // The user's own reasoning levels are kept in the standard order and survive a refetch.
   const described = () => connections.describeConnections().find(row => row.id === same.id);
-  assert.deepEqual([described().efforts, described().customEfforts], [[], false]);
+  assert.deepEqual([described().efforts, described().customEfforts], [REASONING_EFFORTS, true]);
   assert.deepEqual(connections.setReasoningEfforts(same.id, ['max', 'low']).effortOverride, ['low', 'max']);
   connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', reasoningEfforts: ['high'] }] });
   assert.deepEqual([described().efforts, described().customEfforts], [['low', 'max'], true]);
@@ -207,7 +233,7 @@ test('keeps SIWC and API key connections separate for the same model', async con
     return { accountId: 'account-a', accessToken: 'test-oauth-token' };
   });
   assert.deepEqual(await connections.resolveConnection(subscription.id, signal), {
-    siwcAccountId: 'account-a',
+    siwcAccountId: 'account-a', effortOverride: REASONING_EFFORTS,
     id: subscription.id, model: 'gpt-5.4', authType: 'siwc', baseUrl, contextTokens: 512000, orchestratorContextTokens: 353000, apiKey: 'test-oauth-token',
   });
   let discoveryWait;
