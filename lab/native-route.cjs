@@ -3,19 +3,21 @@
 // Serves language-server generation requests for external models. The request is rebuilt
 // from the inner Gemini-format body only: the Cloud Code wrapper (project, labels, user agent)
 // and every incoming header are dropped, and the provider is called with its own credential.
+const { createHash } = require('node:crypto');
 const { once } = require('node:events');
 const { performance } = require('node:perf_hooks');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
-const { hasStrippedToolIds } = require('./responses.cjs');
+const { hasStrippedToolIds } = require('./tool-history.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
 const { ExecutorWindows } = require('./executor-window.cjs');
+const { normalizeBaseUrl } = require('./provider-wire.cjs');
 
 const MAX_HOST_STREAM_RETRIES = 2;
 const HOST_RETRY_WINDOW_MS = 120_000;
@@ -30,11 +32,14 @@ function writeError(response, status, message) {
   response.end(errorBody(status, message));
 }
 
-// Subscription accounts share a public model slot. Keep private reasoning,
-// prompt state and provider routing keys scoped to the account used for this call.
+// Public slots can outlive an account or endpoint change. Scope private state to
+// the resolved provider while keeping subscription state stable across token refreshes.
 function connectionScope(connection) {
-  if (connection.authType !== 'siwc' || !connection.siwcAccountId) return connection.id;
-  return `siwc:${connection.id}:${connection.siwcAccountId}`;
+  if (connection.authType === 'siwc') {
+    return connection.siwcAccountId ? `siwc:${connection.id}:${connection.siwcAccountId}` : connection.id;
+  }
+  const identity = [connection.id, normalizeBaseUrl(connection.baseUrl), connection.model, connection.apiKey || ''];
+  return `api:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
 }
 
 function addReportedUsage(result, usage) {
@@ -204,14 +209,15 @@ function createNativeRoute({
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
     });
-    let variant, connection;
+    let variant, connection, connectionId;
     try {
       variant = resolveVariant(envelope.model, listConnections());
       if (!variant) throw new Error('该模型选项已不可用，请重新选择模型。');
       connection = await getConnection(variant.connectionId, controller.signal);
+      connectionId = connectionScope(connection);
     } catch (error) {
       if (controller.signal.aborted) return;
-      const reason = modelFailureMessage(error);
+      const reason = modelFailureMessage(error, connection?.apiKey);
       writeError(response, 400, variant ? `外部模型 ${variant.label} 无法连接：${reason}` : reason);
       return;
     }
@@ -220,7 +226,6 @@ function createNativeRoute({
     const original = structuredClone(envelope.request || {});
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
-    const connectionId = connectionScope(connection);
     const executor = variant.orchestratorExec && executorWindows;
     const cacheScope = executor ? `executor:${connectionId}` : connectionId;
     const stabilityId = cliReferences ? `cli:${connectionId}` : cacheScope;
@@ -327,7 +332,9 @@ function createNativeRoute({
       }
     } finally {
       liveActivity?.end();
-      if (connection.authType === 'siwc' && onSiwcGeneration && (result.postAttempts > 0 || result.generations > 0 || limitHit)) {
+      const connectFailures = result.transportFailures?.filter(failure => failure.stage === 'connect').length ?? 0;
+      const mightHaveSent = result.postAttempts > connectFailures;
+      if (connection.authType === 'siwc' && onSiwcGeneration && (mightHaveSent || result.usage || responseHeaders || limitHit)) {
         try {
           await onSiwcGeneration({
             accountId: connection.siwcAccountId,

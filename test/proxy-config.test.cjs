@@ -87,6 +87,21 @@ test('NO_PROXY distinguishes dotted subdomain entries from bare domains', () => 
   assert.equal(resolveEnvProxy('https://otherinternal.invalid', env).type, 'https');
 });
 
+test('NO_PROXY matches IPv4 and IPv6 CIDR entries against literal addresses', () => {
+  const env = { HTTPS_PROXY: 'https://proxy.invalid:8443', NO_PROXY: '10.2.0.0/16, [2001:db8:8000::]/33, 192.168.0.0/33, ::/129' };
+  for (const url of ['https://10.2.15.2:8443', 'https://[2001:db8:807f::a]']) {
+    assert.equal(resolveEnvProxy(url, env).type, 'direct');
+  }
+  for (const url of ['https://10.3.0.1', 'https://192.168.0.5', 'https://[2001:db8:7fff::1]', 'https://10.2.0.0.example.test']) {
+    assert.equal(resolveEnvProxy(url, env).type, 'https');
+  }
+  env.NO_PROXY = '2001:db8:0:0:0:0:0:1';
+  assert.equal(resolveEnvProxy('https://[2001:db8::1]', env).type, 'direct');
+  env.NO_PROXY = '::/0';
+  assert.equal(resolveEnvProxy('https://[2001:db8::1]', env).type, 'direct');
+  assert.equal(resolveEnvProxy('https://10.2.15.2:8443', env).type, 'https');
+});
+
 test('desktop uses system routing, explicit modes and inherited constraints', async t => {
   const dir = fixture(t);
   const env = process.env;

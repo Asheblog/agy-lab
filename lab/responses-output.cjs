@@ -265,10 +265,10 @@ async function emitDelta(type, event, onChunk, openai, streamed, streamedBlank) 
 async function readResponses(response, onChunk, options) {
   const { openai, formatError, apiKey, signal, fallbackModel, subscription } = options;
   const tools = subscription ? subscriptionToolRecovery(options.callableTools) : undefined;
-  const frameOptions = subscription ? {
+  const frameOptions = {
     signal,
-    recoverTerminalFrame: (frame, error) => canRecoverTerminal(frame, error, options.callableTools),
-  } : undefined;
+    recoverTerminalFrame: subscription ? (frame, error) => canRecoverTerminal(frame, error, options.callableTools) : undefined,
+  };
   const streamed = new Set();
   const streamedBlank = new Map();
   const done = new Map();

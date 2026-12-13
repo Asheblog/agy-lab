@@ -666,8 +666,8 @@ function providerReadCall(number, args) {
   return { id: `fc_${number}`, type: 'function_call', call_id: `call_${number}`, name: 'read_file', arguments: args };
 }
 
-function readResult(text) {
-  return { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: text } }] };
+function readResult(text, id) {
+  return { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: text, ...(id && { id }) } }] };
 }
 
 function providerResult(number, output) {
@@ -730,9 +730,9 @@ test('states host updates to compatible providers as a user message', () => {
   assert.equal(requestFor({ model: 'gpt-5.4' }, request, undefined, update).input.at(-1).role, 'developer');
 });
 
-function signedReadCall(call, prefix) {
+function signedReadCall(call, prefix, id) {
   const thoughtSignature = Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({ call, prefix })).toString('base64');
-  return { functionCall: { name: call.name, args: JSON.parse(call.arguments) }, thoughtSignature };
+  return { functionCall: { name: call.name, args: JSON.parse(call.arguments), ...(id && { id }) }, thoughtSignature };
 }
 
 function subscriptionInput(contents) {
@@ -819,8 +819,8 @@ test('preserves each signed call and result when the host merges calls and omits
   const hostText = '宿主保留的说明。';
   const parts = [{ text: hostText },
     signedReadCall(first, [reasoning, providerMessage('Read A.', 'msg_1')]),
-    signedReadCall(second, [nextReasoning, providerMessage('Read B.', 'msg_2')])];
-  assert.deepEqual(subscriptionInput([{ role: 'model', parts }, readResult('file A'), readResult('file B')]), [
+    signedReadCall(second, [nextReasoning, providerMessage('Read B.', 'msg_2')], 'host_b')];
+  assert.deepEqual(subscriptionInput([{ role: 'model', parts }, readResult('file A'), readResult('file B', 'host_b')]), [
     { role: 'assistant', content: hostText }, reasoning, first, nextReasoning, second,
     providerResult(1, 'file A'), providerResult(2, 'file B'),
   ]);
@@ -849,7 +849,7 @@ test('restores interleaved Responses commentary after the host merges parallel c
   const calls = replyParts(chunks).filter(part => part.functionCall);
   contents.push(
     { role: 'model', parts: [{ text: 'First, get the files. Read A.\r\nRead B.' }, ...calls] },
-    readResult('File A'), readResult('File B'),
+    readResult('File A', first.call_id), readResult('File B', second.call_id),
   );
   await generateResponses({ connection, request: { contents }, onChunk() {} });
   assert.deepEqual(sent[1].input, [
@@ -897,7 +897,7 @@ test('allows parallel tool calls when IDs are intact and falls back only when hi
     delete strippedBoth.contents[1].parts[2].functionCall.id;
     delete strippedBoth.contents[2].parts[0].functionResponse.id;
     delete strippedBoth.contents[2].parts[1].functionResponse.id;
-    assert.equal(requestFor(connection, strippedBoth, 'high').parallel_tool_calls, false);
+    assert.throws(() => requestFor(connection, strippedBoth, 'high'), /ambiguous tool results/);
     const strippedResult = {
       tools,
       contents: [

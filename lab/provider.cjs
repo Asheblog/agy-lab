@@ -9,7 +9,9 @@ const {
   requestProviderStream, clientHeaders, generationSession,
 } = require('./provider-wire.cjs');
 const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
+const { isTransientStreamError } = require('./provider-transport.cjs');
 const { generateResponses } = require('./responses.cjs');
+const { hasStrippedToolIds } = require('./tool-history.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
 
 // `cache.historyUpdates` inserts prompt and tool availability updates at history boundaries.
@@ -45,6 +47,9 @@ function requestFor(connection, request, reasoningEffort, cache = {}, serviceTie
   if (reasoningEffort !== undefined) payload.reasoning_effort = reasoningEffort;
   if (tools.length) {
     payload.tools = tools;
+    if (calling?.mode !== 'NONE' && (cache.singleToolCall || hasStrippedToolIds(request))) {
+      payload.parallel_tool_calls = false;
+    }
     // Luna's Chat Completions API accepts function tools only with reasoning disabled.
     if (connection.model === 'gpt-6-luna' && reasoningEffort === undefined) {
       payload.reasoning_effort = 'none';
@@ -100,10 +105,20 @@ async function generate(options) {
   return requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   }, { apiKey: connection.apiKey, onPost, onTransportFailure, onChunk, canRetryStream, streamRetries, streamRetryDelay },
-  (response, emitChunk) => readCompletions(response, emitChunk, onUsage, connection.apiKey, onPhase, connection.model));
+  (response, emitChunk) => readCompletions(response, emitChunk, onUsage, connection.apiKey, onPhase, connection.model, signal));
 }
 
-async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel) {
+function completeTrailer({ data }) {
+  if (data === '[DONE]') return true;
+  try {
+    const event = JSON.parse(data);
+    return Boolean(event?.error || (event?.usage && !event.choices?.length));
+  } catch {
+    return false;
+  }
+}
+
+async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel, signal) {
   const calls = new Map();
   const observeUsage = usageTracker(onUsage);
   const meta = responseMetadataTracker(fallbackModel);
@@ -113,7 +128,11 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
   let hasText = false;
   let emptyStop = false;
   let serviceTier;
-  for await (const data of sseData(response.body)) {
+  // After delivery of a valid finish, only usage and the optional [DONE] remain.
+  const acceptReadFailure = error => finished && !emptyStop &&
+    (isTransientStreamError(error) || error?.code === 'MODEL_STREAM_IDLE_TIMEOUT');
+  const recoverTerminalFrame = (frame, error) => acceptReadFailure(error) && completeTrailer(frame);
+  for await (const data of sseData(response.body, { signal, acceptReadFailure, recoverTerminalFrame })) {
     if (data === '[DONE]') {
       sawDone = true;
       break;
@@ -173,6 +192,7 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
     // Providers can report usage after STOP. Count it without sending a successful empty reply.
     if (usage && !emptyStop) await emit({ usageMetadata: usage.metadata });
   }
+  signal?.throwIfAborted();
   if (!finished) {
     const error = new Error('The model stream ended before a finish event');
     if (!sawDone) error.transientStream = true;

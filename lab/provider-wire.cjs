@@ -8,6 +8,7 @@ const {
 } = require('./provider-transport.cjs');
 const { withProviderDetails } = require('./model-provider-error.cjs');
 const { sseData, responseFrames } = require('./provider-stream.cjs');
+const { matchToolResults } = require('./tool-history.cjs');
 const { isLoopbackHost } = require('./proxy-config.cjs');
 
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
@@ -174,6 +175,7 @@ function toolAttachmentKind(message) {
 function messagesFor(request, historyUpdates = [], updateRole = 'user', stringifyToolValue = JSON.stringify) {
   const messages = [];
   const pendingCalls = [];
+  const pendingResults = [];
   const pendingUserParts = [];
   let pendingAttachments = 0;
   let callNumber = 0;
@@ -181,18 +183,26 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
     messages.push({ role: 'system', content: systemInstructionText(request.systemInstruction.parts) });
   }
 
-  function addToolResult(result) {
-    const position = pendingCalls.findIndex((call) =>
-      result.id ? call.id === result.id : call.name === result.name);
-    if (position < 0) throw new Error('A tool result has no matching call in the conversation');
-    const [call] = pendingCalls.splice(position, 1);
+  function addToolResult(result, call) {
     const value = result.response;
     const content = typeof value === 'string' ? value : stringifyToolValue(value ?? {});
     messages.push({ role: 'tool', tool_call_id: call.id, content });
+  }
+
+  function collectToolResult(result) {
+    if (!pendingCalls.length) throw new Error('A tool result has no matching call in the conversation');
+    // Attachments preserve their position relative to user parts while the tool
+    // results wait for the IDs of the rest of the batch.
     if (result.parts?.length) {
       pendingUserParts.push(...contentParts(result.parts));
       pendingAttachments += result.parts.length;
     }
+    pendingResults.push(result);
+    if (pendingResults.length !== pendingCalls.length) return;
+    const matches = matchToolResults(pendingCalls, pendingResults);
+    for (const [index, completed] of pendingResults.entries()) addToolResult(completed, matches[index]);
+    pendingCalls.length = 0;
+    pendingResults.length = 0;
   }
 
   function flushUserParts() {
@@ -224,7 +234,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
     // call, not by role, so results are matched wherever they appear.
     const parts = [];
     for (const part of item.parts || []) {
-      if (part.functionResponse) addToolResult(part.functionResponse);
+      if (part.functionResponse) collectToolResult(part.functionResponse);
       else parts.push(part);
     }
     if (item.role === 'model') {
@@ -241,7 +251,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
           if (!name) throw new Error('A tool call in the conversation has no name');
           const callId = id || `call_history_${++callNumber}`;
           calls.push({ id: callId, type: 'function', function: { name, arguments: stringifyToolValue(args ?? {}) } });
-          pendingCalls.push({ id: callId, name });
+          pendingCalls.push({ id: callId, hostId: id, name });
           continue;
         }
         const kind = modelThoughtKind(part);
@@ -288,19 +298,28 @@ function toolsFor(request) {
 }
 
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
+const ERROR_BODY_TIMEOUT_MS = 750;
 
-async function shortErrorBody(body) {
+async function shortErrorBody(body, signal) {
   if (!body) return '';
   const reader = body.getReader();
   const chunks = [];
   let bytes = 0;
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
+    void reader.cancel().catch(() => {});
+  };
+  const timer = setTimeout(cancel, ERROR_BODY_TIMEOUT_MS);
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) cancel();
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return Buffer.concat(chunks, bytes).toString('utf8').trim();
+      if (done) return cancelled ? '' : Buffer.concat(chunks, bytes).toString('utf8').trim();
       bytes += value.byteLength;
       if (bytes > MAX_ERROR_BODY_BYTES) {
-        await reader.cancel();
+        cancel();
         return '';
       }
       chunks.push(value);
@@ -309,6 +328,8 @@ async function shortErrorBody(body) {
     // A failed error-body read still leaves the HTTP status and request ID.
     return '';
   } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
 }
@@ -318,13 +339,13 @@ function plainTextProblem(value) {
   return message && !'<{['.includes(message[0]) ? { message } : undefined;
 }
 
-async function readHttpProblem(response) {
+async function readHttpProblem(response, signal) {
   const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
   if (contentType === 'text/html' || contentType === 'application/xhtml+xml') {
-    await response.body?.cancel().catch(() => {});
+    void response.body?.cancel().catch(() => {});
     return undefined;
   }
-  const text = await shortErrorBody(response.body);
+  const text = await shortErrorBody(response.body, signal);
   if (!text) return undefined;
   try {
     return JSON.parse(text);
@@ -334,8 +355,8 @@ async function readHttpProblem(response) {
 }
 
 // Keeps a bounded provider explanation and selected fields, regardless of response framing.
-async function httpError(response, apiKey, formatError) {
-  const body = await readHttpProblem(response);
+async function httpError(response, apiKey, formatError, signal) {
+  const body = await readHttpProblem(response, signal);
   const error = formatError
     ? formatError(body, response.status)
     : new Error(`Model provider returned HTTP ${response.status}`);
@@ -367,7 +388,7 @@ async function requestProviderStream(url, init, {
     onResponseHeaders?.(response.headers, response.status);
     const started = performance.now();
     if (!response.ok) {
-      const error = await httpError(response, apiKey, formatError);
+      const error = await httpError(response, apiKey, formatError, init.signal);
       init.signal?.throwIfAborted();
       reportTransportFailure(onTransportFailure, { stage: 'http_response', started, httpStatus: response.status });
       throw error;

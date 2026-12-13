@@ -4,6 +4,7 @@ const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHe
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
+const { hasStrippedToolIds } = require('./tool-history.cjs');
 const { orderedJsonObject } = require('./canonical-json.cjs');
 
 // Only connections to providers other than OpenAI can choose Responses, so the choice marks them.
@@ -207,16 +208,6 @@ function toolFields(request, allowedTools) {
       type: 'allowed_tools', mode, tools: callable.map(name => ({ type: 'function', name })),
     },
   };
-}
-
-function hasStrippedToolIds(request) {
-  for (const content of request.contents || []) {
-    for (const part of content.parts || []) {
-      if (part.functionCall && !part.functionCall.id) return true;
-      if (part.functionResponse && !part.functionResponse.id) return true;
-    }
-  }
-  return false;
 }
 
 // `cache` carries the prompt-cache key, callable tools for a stable tool superset,

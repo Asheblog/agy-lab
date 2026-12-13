@@ -3,6 +3,7 @@
 const { MAX_BODY } = require('./http-body.cjs');
 
 const SSE_FIELDS = ['data', 'event', 'id', 'retry'];
+const STREAM_IDLE_TIMEOUT_MS = 8 * 60 * 1000;
 
 function responseFormat(start, done, declaresSse) {
   if (!start) return undefined;
@@ -35,18 +36,90 @@ function validateUtf8(decoder, bytes, stream) {
   }
 }
 
-function terminalAtDisconnect(buffer, validator, recoverTerminalFrame, error) {
+function createSseFramer() {
+  let buffer = '';
+  let bytes = 0;
+  let emptyLine = true;
+  let trailingCR = false;
+
+  function append(fragment) {
+    bytes += Buffer.byteLength(fragment);
+    if (bytes > MAX_BODY) throw new Error('The model response exceeded the proxy size limit (format=SSE)');
+    buffer += fragment;
+  }
+
+  function take() {
+    const frame = buffer ? sseFrame(buffer) : undefined;
+    buffer = '';
+    bytes = 0;
+    return frame;
+  }
+
+  function* push(text) {
+    if (!text.length) return;
+    // A CR ends a line immediately. The following LF, if present, belongs to it.
+    let start = trailingCR && text[0] === '\n' ? 1 : 0;
+    trailingCR = false;
+    const endings = /[\r\n]/g;
+    endings.lastIndex = start;
+    for (let ending; (ending = endings.exec(text)); ) {
+      const fragment = text.slice(start, ending.index);
+      if (emptyLine && !fragment.length) {
+        const frame = take();
+        if (frame) yield frame;
+      } else {
+        append(fragment + '\n');
+        emptyLine = true;
+      }
+      if (ending[0] === '\r') {
+        if (text[endings.lastIndex] === '\n') endings.lastIndex++;
+        else if (endings.lastIndex === text.length) trailingCR = true;
+      }
+      start = endings.lastIndex;
+    }
+    if (start < text.length) {
+      append(text.slice(start));
+      emptyLine = false;
+    }
+  }
+
+  return { push, take };
+}
+
+function terminalAtDisconnect(framer, validator, recoverTerminalFrame, error) {
   // Flush the validator so a final partial UTF-8 sequence also prevents recovery.
-  if (!buffer || !validator || !validateUtf8(validator, undefined, false)) return;
-  const frame = sseFrame(buffer);
+  if (!validator || !validateUtf8(validator, undefined, false)) return;
+  const frame = framer.take();
   if (frame && recoverTerminalFrame(frame, error)) return { ...frame, recoveredTerminal: true };
 }
 
-async function* readFrames(body, { format, declaresSse, signal, recoverTerminalFrame } = {}) {
+async function readWithIdleTimeout(reader, timeoutMs, signal) {
+  signal?.throwIfAborted();
+  let timer;
+  let abort;
+  const deadline = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    timer = setTimeout(() => reject(Object.assign(new Error('The model response stopped delivering data'), {
+      code: 'MODEL_STREAM_IDLE_TIMEOUT',
+    })), timeoutMs);
+  });
+  try {
+    return await Promise.race([reader.read(), deadline]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
+async function* readFrames(body, {
+  format, declaresSse, signal, recoverTerminalFrame, acceptReadFailure, idleTimeoutMs = STREAM_IDLE_TIMEOUT_MS,
+} = {}) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   // Preserve normal decoding and require valid UTF-8 for an unterminated frame recovered on error.
   let validator = recoverTerminalFrame && new TextDecoder('utf-8', { fatal: true });
+  let framer = format === 'SSE' ? createSseFramer() : undefined;
   let buffer = '';
   let partialField = '';
   let bytes = 0;
@@ -55,40 +128,39 @@ async function* readFrames(body, { format, declaresSse, signal, recoverTerminalF
     for (;;) {
       let read;
       try {
-        read = await reader.read();
+        read = await readWithIdleTimeout(reader, idleTimeoutMs, signal);
       } catch (error) {
         signal?.throwIfAborted();
-        const terminal = format === 'SSE' && terminalAtDisconnect(buffer, validator, recoverTerminalFrame, error);
-        if (!terminal) throw error;
-        yield terminal;
+        const terminal = framer && terminalAtDisconnect(framer, validator, recoverTerminalFrame, error);
+        if (terminal) yield terminal;
+        else if (!acceptReadFailure?.(error)) throw error;
         return;
       }
       const { value, done } = read;
       ended = done;
-      const chunk = decoder.decode(value, { stream: !done });
+      let chunk = decoder.decode(value, { stream: !done });
       if (validator && !validateUtf8(validator, value, !done)) validator = undefined;
-      buffer += chunk;
-      if (format !== 'SSE') {
+      if (!framer) {
+        buffer += chunk;
         bytes += value?.byteLength ?? 0;
         if (!format) {
           const start = partialField ? partialField + chunk : chunk.trimStart();
           format = responseFormat(start, done, declaresSse);
           if (!format) partialField = start;
         }
-        if (format !== 'SSE' && bytes > MAX_BODY) {
+        if (format === 'SSE') {
+          framer = createSseFramer();
+          chunk = buffer;
+          buffer = '';
+        } else if (bytes > MAX_BODY) {
           throw new Error(`The model response exceeded the proxy size limit (format=${format ?? 'unknown'})`);
         }
       }
-      if (format === 'SSE') {
-        let boundary;
-        while ((boundary = /\r\n\r\n|\r\n\n|\n\r\n|\n\n|\r\r/.exec(buffer))) {
-          const frame = sseFrame(buffer.slice(0, boundary.index));
-          buffer = buffer.slice(boundary.index + boundary[0].length);
-          if (frame) yield frame;
-        }
+      if (framer) {
+        yield* framer.push(chunk);
         // A full final event is useful even when the provider omits its blank line.
-        if (done && buffer) {
-          const frame = sseFrame(buffer);
+        if (done) {
+          const frame = framer.take();
           if (frame) yield frame;
         }
       } else if (done && format === 'JSON') {
@@ -99,22 +171,19 @@ async function* readFrames(body, { format, declaresSse, signal, recoverTerminalF
       if (done) return;
     }
   } finally {
-    try {
-      // A transport failure also rejects cancellation; retain the original read error.
-      if (!ended) await reader.cancel().catch(() => {});
-    } finally {
-      reader.releaseLock();
-    }
+    // Cancel closes pending reads. A transport failure can also reject cleanup.
+    if (!ended) void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 
-async function* sseData(body) {
-  for await (const frame of readFrames(body, { format: 'SSE' })) yield frame.data;
+async function* sseData(body, options) {
+  for await (const frame of readFrames(body, { ...options, format: 'SSE' })) yield frame.data;
 }
 
-function responseFrames(response, { signal, recoverTerminalFrame } = {}) {
+function responseFrames(response, options) {
   const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
-  return readFrames(response.body, { declaresSse: contentType === 'text/event-stream', signal, recoverTerminalFrame });
+  return readFrames(response.body, { ...options, declaresSse: contentType === 'text/event-stream' });
 }
 
 module.exports = { sseData, responseFrames };

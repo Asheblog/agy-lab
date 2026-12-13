@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { isIP } = require('node:net');
+const { BlockList, isIP } = require('node:net');
 const { URL, domainToASCII } = require('node:url');
 
 const PROXY_MODES = ['system', 'custom', 'direct'];
@@ -75,6 +75,18 @@ function isLoopbackHost(hostname) {
   return normalized === '[::1]' || /^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/.test(normalized);
 }
 
+function matchesNoProxySubnet(host, entry) {
+  const separator = entry.indexOf('/');
+  const network = bareHost(entry.slice(0, separator));
+  const prefix = entry.slice(separator + 1);
+  const version = isIP(network);
+  if (!version || version !== isIP(host) || !/^\d{1,3}$/.test(prefix) || Number(prefix) > (version === 4 ? 32 : 128)) return false;
+  const family = `ipv${version}`;
+  const subnet = new BlockList();
+  subnet.addSubnet(network, Number(prefix), family);
+  return subnet.check(host, family);
+}
+
 function matchesNoProxy(target, value = '') {
   const url = new URL(target);
   const host = bareHost(url.hostname).replace(/\.$/, '');
@@ -82,8 +94,9 @@ function matchesNoProxy(target, value = '') {
   return value.split(',').some(raw => {
     const entry = raw.trim().toLowerCase();
     if (entry === '*') return true;
+    if (entry.includes('/')) return matchesNoProxySubnet(host, entry);
     const match = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(entry);
-    if (!match) return entry === host; // Unbracketed IPv6 can only match without a port.
+    if (!match) return isIP(entry) === 6 && bareHost(domainToASCII(`[${entry}]`)) === host;
     if (match[2] && Number(match[2]) !== Number(port)) return false;
     const subdomainsOnly = /^\*?\./.test(match[1]);
     const domain = domainToASCII(match[1].replace(/^\*?\./, '').replace(/\.$/, ''));

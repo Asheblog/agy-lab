@@ -9,6 +9,7 @@ const CONNECT_RETRIES = 5;
 const STREAM_RETRIES = 2;
 const EMPTY_OUTPUT_RETRIES = 1;
 const RETRY_DELAY_MS = 1000;
+const HEADERS_TIMEOUT_MS = 5 * 60 * 1000;
 const TRANSIENT_STREAM_CODES = new Set([
   'ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE',
   'UND_ERR_SOCKET', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
@@ -20,6 +21,7 @@ const NETWORK_CODES = new Set([
   'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
   'ERR_STREAM_PREMATURE_CLOSE', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED',
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'MODEL_HEADERS_TIMEOUT', 'MODEL_STREAM_IDLE_TIMEOUT',
 ]);
 const NETWORK_SYSCALLS = new Set(['getaddrinfo', 'connect', 'read', 'write']);
 const TRANSIENT_TUNNEL_CODES = new Set([
@@ -82,9 +84,29 @@ function transportError(error, { avoidReplay, beforeSending, postSend, attempt }
   return new Error(`${message}，已自动重试 ${attempt - 1} 次`, { cause: error });
 }
 
+async function awaitHeaders(send, url, init, timeoutMs) {
+  const deadline = new AbortController();
+  const signal = init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
+  const timer = setTimeout(() => {
+    deadline.abort(Object.assign(new Error('The model provider did not send response headers in time'), {
+      code: 'MODEL_HEADERS_TIMEOUT',
+    }));
+  }, timeoutMs);
+  try {
+    const response = await send(url, { ...init, signal });
+    signal.throwIfAborted();
+    return response;
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function postStream(url, init, {
   fetch: send = proxyFetch, delay = RETRY_DELAY_MS, avoidReplay = false,
-  retryBudget, postSendRetriesLimit, onPost, onTransportFailure,
+  retryBudget, postSendRetriesLimit, onPost, onTransportFailure, headersTimeoutMs = HEADERS_TIMEOUT_MS,
 } = {}) {
   const bounded = avoidReplay || Boolean(retryBudget);
   const budget = retryBudget ?? { postSend: 0 };
@@ -95,7 +117,7 @@ async function postStream(url, init, {
     const started = performance.now();
     onPost?.();
     try {
-      return await send(url, init);
+      return await awaitHeaders(send, url, init, headersTimeoutMs);
     } catch (error) {
       init.signal?.throwIfAborted();
       const httpStatus = error?.httpStatus;

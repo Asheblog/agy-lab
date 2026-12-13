@@ -97,9 +97,10 @@ function fitRequired(items, required, room) {
 function select(items, updates, budget) {
   const groups = exchanges(items, updates);
   const keep = new Set(groups.filter(group => group.instruction));
-  keep.add(groups.at(-1));
+  const latest = groups.findLast(group => !group.instruction);
   const task = groups.findLast(group => group.user);
   const handoff = groups.findLast(group => group.handoff);
+  if (latest) keep.add(latest);
   if (task) keep.add(task);
   if (handoff) keep.add(handoff);
   let { room, excerpts } = fitRequired(items, keep, budget - itemTokens(NOTICE));
