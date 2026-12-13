@@ -158,10 +158,10 @@ test('WSL can save and restore an independent config without hard links', posixO
   assert.equal(exists(f.backup), false);
 });
 
-test('WSL can complete a known partial backup before switching modes', posixOnly, async context => {
+test('WSL can complete a partial backup of a read-only config before switching modes', posixOnly, async context => {
   for (const mode of ['shared', 'separate']) {
     const f = fixture(context);
-    write(f.target, local);
+    write(f.target, local, 0o444);
     write(f.source, originalJsonc);
     const interruption = noLinks + `
 def interrupted(target, fd):
@@ -173,10 +173,12 @@ runtime["append_backup"] = interrupted
     await assert.rejects(applyWithPython(f, 'shared', interruption), { code: 13 });
     assert.equal(read(f.target), local);
     assert.equal(read(f.backup), local.slice(0, 13));
+    assert.equal(fs.statSync(f.backup).mode & 0o777, 0o600);
     assert.equal((await f.apply(mode)).active, mode);
     if (mode === 'shared') assert.equal(read(f.target), expectedBytes);
     await f.apply('separate');
     assert.equal(read(f.target), local);
+    assert.equal(fs.statSync(f.target).mode & 0o777, 0o444);
     assert.equal(exists(f.backup), false);
   }
 });

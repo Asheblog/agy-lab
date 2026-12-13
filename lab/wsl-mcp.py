@@ -337,10 +337,13 @@ def append_backup(target, fd):
         while True:
             chunk = os.read(source, 65536)
             if not chunk:
-                return
+                break
             rest = memoryview(chunk)
             while rest:
                 rest = rest[os.write(fd, rest):]
+        source_mode = os.fstat(source).st_mode & 0o777
+        if os.fstat(fd).st_mode & 0o777 != source_mode:
+            os.fchmod(fd, source_mode)
     finally:
         os.close(source)
 
@@ -356,7 +359,8 @@ def create_backup(target, backup, state):
     if source is None:
         raise SyncError(EDITED)
     flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_APPEND | FILE_GUARDS
-    fd = os.open(backup, flags, source.st_mode & 0o777)
+    # An interrupted copy must remain writable even if the local config was read-only.
+    fd = os.open(backup, flags, 0o600)
     try:
         write_state({**state, "backupCopy": file_owner(fd)})
         append_backup(target, fd)
