@@ -50,7 +50,8 @@ function agyLabMapExecutor(value, catalog) {
     if (!regular?.modelId?.startsWith('agy-ext-') || agyLabIsExecutorCompanion(regular)) return value;
     const execId = 'agy-ext--exec-' + regular.modelId.slice('agy-ext-'.length);
     const exec = catalog.find(item => !item?.disabled && item?.modelId === execId && item?.value);
-    return exec ? exec.value : value;
+    // A missing companion (e.g. exhausted slots) must not enable a shared checkpoint.
+    return exec ? exec.value : null;
 }
 
 function agyLabRenderRoleMenu(props) {

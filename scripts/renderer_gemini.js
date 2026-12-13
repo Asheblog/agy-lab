@@ -106,8 +106,7 @@ function agyLabKeyBilling(option, original) {
 function agyLabKeyRequest(pair, options, create, proto) {
     if (!pair) return pair;
     const planner = options.find(item => item.value === pair.planModel);
-    // The host collapses two identical, validated picks into a planner-only
-    // pair when the connection uses the same context size for both roles.
+    // Older hosts can collapse two identical picks into a planner-only pair.
     const executor = pair.executionModel === undefined
         ? planner : options.find(item => item.value === pair.executionModel);
     const info = planner?.agyLabByok;

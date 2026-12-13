@@ -55,7 +55,7 @@ function requestFor(connection, request, reasoningEffort, cache = {}, serviceTie
   else if (calling?.mode && calling.mode !== 'AUTO') {
     throw new Error(`Unsupported tool calling mode: ${calling.mode}`);
   }
-  return payload;
+  return cache.executorWindow ? cache.executorWindow.apply(payload) : payload;
 }
 
 function finishReasonFor(reason) {

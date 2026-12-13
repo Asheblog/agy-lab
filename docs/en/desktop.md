@@ -39,7 +39,9 @@ Under **ChatGPT Subscription**, each added model can independently enable **Also
 
 Set these per connection in **Accounts & Models**, then restart Lab. **Ctx** applies to ordinary chats and Orchestrator planning. It defaults to the provider's reported size, or 512K if none is available. **Orch Exec** applies only to Orchestrator execution. It defaults to the smaller of **Ctx** and 353K. Both fields accept 8K–10M. An explicit executor setting stays in effect when you change **Ctx**.
 
-For example, with **Ctx** set to 512K and **Orch Exec** set to 353K, the same model uses 512K for chat and planning and 353K for execution.
+For example, a planner with a 512K window can hand off a conversation with 369K of history to an external executor with a 353K window. When needed, Lab shortens only the copy sent to the executor. It keeps system instructions, the assignment and recent exchanges. It may omit older exchanges or keep only the start and end of a large tool result. The planner retains the original history until its own checkpoint or a manual compaction. Previously compacted history is not restored.
+
+Lab uses the provider's reported input count for matching prefixes when available and estimates new content locally. Actual token counts can vary. Shortening the copy requires no additional model calls.
 
 ### Reasoning Levels
 

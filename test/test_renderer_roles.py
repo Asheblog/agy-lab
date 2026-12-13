@@ -143,6 +143,20 @@ def run_renderer(source, scenario):
 
 
 class RendererRolesTest(unittest.TestCase):
+    def test_context_indicator_decodes_executor_window_and_never_changes_planner(self):
+        indicator = """
+        function summarize(a) {
+            var c=a.estimatedTokensUsed,d=a.maxContextTokens;a=a.tokenGroups;
+            return [c,d];
+        }
+        """
+        result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST + indicator), """
+            const usage = (used, max) => summarize({estimatedTokensUsed:used,maxContextTokens:max,tokenGroups:[]});
+            console.log(JSON.stringify([usage(368704, 512000), usage(30899, 0x1000000+353000),
+                usage(368704, 0x1000000+353000), usage(120000, 353000)]));
+        """)
+        self.assertEqual(result, [[368704, 512000], [30899, 353000], None, [120000, 353000]])
+
     def test_context_indicator_defaults_on_and_respects_native_preferences(self):
         result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
             const key='contextUsageIndicatorEnabled', readValue=()=>pref(key), values=[readValue()];
@@ -427,9 +441,9 @@ class RendererRolesTest(unittest.TestCase):
             prefs = {orchestratorModel: 1202, orchestratorExecutorModel: 1202};
             const extBoth = send();
 
-            // External executor without hidden companion (equal contexts) -> stays 1205.
+            // Slot exhaustion must not silently send a shared-checkpoint executor.
             prefs = {orchestratorModel: 532, orchestratorExecutorModel: 1205};
-            const noCompanion = send();
+            const noCompanion = config();
 
             // Per-conversation pick stores regular 1202, sends hidden 1203.
             prefs = {};
@@ -449,7 +463,7 @@ class RendererRolesTest(unittest.TestCase):
         self.assertEqual(legacy["triggerLabel"], "Gemini Plan / GPT (High)")
         self.assertEqual(legacy["extPlanGoogleExec"], {"planModel": 1202, "planExecuteConfig": {"executionModel": 525}})
         self.assertEqual(legacy["extBoth"], {"planModel": 1202, "planExecuteConfig": {"executionModel": 1203}})
-        self.assertEqual(legacy["noCompanion"], {"planModel": 532, "planExecuteConfig": {"executionModel": 1205}})
+        self.assertIsNone(legacy["noCompanion"])
         self.assertEqual(legacy["picked"], "0:1202")
         self.assertEqual(legacy["pickedSend"], {"planModel": 532, "planExecuteConfig": {"executionModel": 1203}})
 

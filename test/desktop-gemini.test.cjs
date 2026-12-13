@@ -82,7 +82,11 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   const roles = resolve(options, create, proto);
   assert.equal(roles.executionModel, 0x4c410146);
   assert.equal(roles.agyLabByok.modelName, 'gemini-api://127.0.0.1/models/agy-ext-abc-high');
-  assert.equal(roles.agyLabByok.vertexModelId, 'gemini-api://127.0.0.1/models/agy-ext--exec-def-medium0048100000128000');
+  assert.equal(roles.agyLabByok.maxTokens, 640000);
+  const executionBudget = lab.roleModels.find(m => m.id === 'agy-ext--exec-def-medium').maxTokens;
+  assert.ok(executionBudget > 10000000 && executionBudget < 100000000);
+  assert.equal(roles.agyLabByok.vertexModelId,
+    `gemini-api://127.0.0.1/models/agy-ext--exec-def-medium${executionBudget}00128000`);
   assert.equal(native.agyLabByok, undefined);
   assert.equal(medium.modelOrAlias.choice.value, 2200);
   assert.equal(high.modelOrAlias.choice.value, 2201);

@@ -357,6 +357,7 @@ def patch_role_resolution(source):
             f'agyExec=agyE!=={m["unspec"]}?agyE:{m["eligible"]}(q,z);'
             f'x={{planner:agyP!=={m["unspec"]}?agyP:{m["eligible"]}(p,y),'
             f'executor:agyLabMapExecutor(agyExec,r),defaultPlanner:A,defaultExecutor:agyLabMapExecutor(B,r)}}}}'
+            'if(x.executor===null||(!x.executor&&x.defaultExecutor===null))return null;'
             f'}}x={m["pair"]}(d,x);'
             'if(!agyPick.isDefault&&!x&&(agyPick.planner||agyPick.executor||p||q))return null'
         ),

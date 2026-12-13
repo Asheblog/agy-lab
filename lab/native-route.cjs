@@ -15,6 +15,7 @@ const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
+const { ExecutorWindows } = require('./executor-window.cjs');
 
 const MAX_HOST_STREAM_RETRIES = 2;
 const HOST_RETRY_WINDOW_MS = 120_000;
@@ -92,6 +93,7 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
         },
         onUsage: (report, written) => {
           usage = report;
+          options.cache.executorWindow?.report(report);
           cacheWriteTokens = written;
         },
         onChunk: async chunk => {
@@ -153,6 +155,7 @@ function createNativeRoute({
   onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
 }) {
   const hostStreamRetries = new Map();
+  const executorWindows = includeOrchestratorExec ? new ExecutorWindows() : undefined;
   const strippedToolIdSessions = new Set();
   function tracksStrippedToolIds(sessionId, request, requestType) {
     const calling = request.toolConfig?.functionCallingConfig;
@@ -218,7 +221,9 @@ function createNativeRoute({
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
     const connectionId = connectionScope(connection);
-    const stabilityId = cliReferences ? `cli:${connectionId}` : connectionId;
+    const executor = variant.orchestratorExec && executorWindows;
+    const cacheScope = executor ? `executor:${connectionId}` : connectionId;
+    const stabilityId = cliReferences ? `cli:${connectionId}` : cacheScope;
     const retryFingerprint = () => digest(stabilityId, connection.model, variant.effort || '',
       variant.serviceTier || '', sessionId || '', original.contents || []);
     let signatureContext, prepared;
@@ -227,7 +232,7 @@ function createNativeRoute({
         connectionId, sessionId: cliReferences ? original.sessionId : sessionId, cliReferences,
       }, original.contents);
       prepared = await cacheFor(connection, original, variant.effort, stability,
-        { connectionId, stabilityId, sessionId }, envelope.requestType);
+        { connectionId: cacheScope, stabilityId, sessionId }, envelope.requestType);
     } catch (error) {
       if (controller.signal.aborted) return;
       const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : modelFailureMessage(error, connection.apiKey);
@@ -284,6 +289,12 @@ function createNativeRoute({
     }
     const startedAt = performance.now();
     const conversationId = activity && extractConversationId(envelope);
+    if (executor) {
+      cache.executorWindow = executor.bind({
+        session: cache.session, model: variant.id, limit: variant.contextTokens,
+        historyUpdates: cache.historyUpdates, result,
+      });
+    }
     const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: declaredToolNames(original) });
     let responseHeaders;
     let limitHit = false;

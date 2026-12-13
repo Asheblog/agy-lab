@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { effortsFor } = require('./reasoning.cjs');
 const { speedsFor } = require('./subscription-speed.cjs');
+const { agyLabExecutorBudget } = require('./executor-budget.cjs');
 
 // Declare only formats the wire adapters can encode. Undeclared PDF, audio and video
 // stay on the host's native file-path fallback.
@@ -217,6 +218,8 @@ function placeholderNumber(value) {
 
 function catalogueEntry(variant, slot) {
   const supportsImages = variant.supportsImages === true;
+  const checkpoint = variant.orchestratorExec
+    ? agyLabExecutorBudget(variant.contextTokens, true) : variant.contextTokens;
   return {
     displayName: variant.label,
     model: `MODEL_PLACEHOLDER_M${slot}`,
@@ -226,7 +229,7 @@ function catalogueEntry(variant, slot) {
     supportedMimeTypes: { ...(supportsImages ? SUPPORTED_MIME_TYPES : TEXT_MIME_TYPES) },
     supportsThinking: Boolean(variant.effort),
     recommended: true,
-    maxTokens: variant.contextTokens + Math.max(variant.outputTokens, HOST_OUTPUT_RESERVE),
+    maxTokens: checkpoint + Math.max(variant.outputTokens, HOST_OUTPUT_RESERVE),
     maxOutputTokens: variant.outputTokens,
     quotaInfo: { remainingFraction: 1 },
     ...(variant.iconDetails ? { iconDetails: variant.iconDetails } : {}),
@@ -245,12 +248,11 @@ function injectCatalogue(catalogue, connections, slotTable, { includeOrchestrato
     return !clash;
   });
   const regularVariants = groups.flatMap(group => group.variants);
-  // Desktop Orchestrator executor picks can use a separate compaction threshold via hidden
-  // companion slots, allocated after regular variants so visible models always have priority.
+  // The planner can be a different connection with a larger window, even when this
+  // connection's two limits match. Always distinguish desktop execution on the wire.
   const execVariants = includeOrchestratorExec
     ? regularVariants.flatMap(variant => {
       const connection = connectionById.get(variant.connectionId);
-      if (!connection || orchestratorContextTokensOf(connection) === variant.contextTokens) return [];
       const execVariant = orchestratorExecVariantFor(connection, variant);
       return execVariant.id in official ? [] : [execVariant];
     })

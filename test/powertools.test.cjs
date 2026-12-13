@@ -1159,6 +1159,17 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   const { createQuotaTracker } = await importLib('quota.mjs');
   const { resolveModelQuotaGroup } = await importLib('account-helpers.mjs');
   const { shortModelName, modelContexts } = await importLib('context.mjs');
+  const { decodeGeneration } = await importLib('database.mjs');
+  // gen_metadata.chat_model.start.context_window_metadata.max_context_tokens
+  const contextCapacity = value => {
+    const bytes = [];
+    while (value >= 128) { bytes.push((value & 127) | 128); value >>>= 7; }
+    bytes.push(value);
+    return decodeGeneration(Buffer.from([10, bytes.length + 5, 74, bytes.length + 3, 82, bytes.length + 1, 32, ...bytes]))
+      .context.maxTokens;
+  };
+  assert.equal(contextCapacity(0x1000000 + 353000), 353000);
+  assert.equal(contextCapacity(512000), 512000);
   const { shortSubagentModel } = await importLib('subagents.mjs');
   const { createPricingStore, estimateCost } = await importLib('pricing.mjs');
   const { usageDashboard } = await importLib('analytics.mjs');

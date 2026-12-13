@@ -10,6 +10,7 @@ const zlib = require('node:zlib');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { generate } = require('../lab/provider.cjs');
+const { agyLabExecutorBudget } = require('../lab/executor-budget.cjs');
 const {
   ORCHESTRATOR_EXEC_PREFIX, SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, resolveVariant, variantsFor,
 } = require('../lab/native-models.cjs');
@@ -133,7 +134,7 @@ test('keeps Orchestrator-only models out of the group the conversation picker sh
   assert.ok(variants.has(hiddenId));
 });
 
-test('emits hidden Orchestrator execution companions only when desktop opts in and sizes differ', context => {
+test('isolates desktop execution even if a smaller connection has equal ordinary and execution limits', context => {
   const file = path.join(temporaryDirectory(context), 'slots.json');
   const gpt = {
     id: CONNECTION_ID, model: 'gpt-6.2-sol', authType: 'siwc', effortOverride: ['high'], fastMode: true,
@@ -150,7 +151,7 @@ test('emits hidden Orchestrator execution companions only when desktop opts in a
   const withoutExec = injectCatalogue(officialCatalogue(), [gpt, equal, small], new SlotTable(file));
   assert.equal(Object.keys(withoutExec.catalogue.models).some(id => id.startsWith(ORCHESTRATOR_EXEC_PREFIX)), false);
 
-  // Desktop opts in: GPT (512K vs default 353K) gets hidden companions; equal (400K vs 400K) and small (128K capped) do not.
+  // Any of these may run under a larger planner. No executor may shorten that planner's history.
   const { catalogue, variants } = injectCatalogue(
     officialCatalogue(), [gpt, equal, small], new SlotTable(file), { includeOrchestratorExec: true },
   );
@@ -164,17 +165,22 @@ test('emits hidden Orchestrator execution companions only when desktop opts in a
   const smallExecId = `${ORCHESTRATOR_EXEC_PREFIX}${smallId.slice('agy-ext-'.length)}`;
 
   assert.equal(catalogue.models[regularId].maxTokens, 512000 + 128000);
-  assert.equal(catalogue.models[execId].maxTokens, 353000 + 128000);
+  for (const [id, limit] of [[execId, 353000], [equalExecId, 400000], [smallExecId, 128000]]) {
+    const entry = catalogue.models[id];
+    const checkpoint = entry.maxTokens - Math.max(40000, entry.maxOutputTokens);
+    assert.ok(checkpoint > 10000000);
+    assert.equal(agyLabExecutorBudget(checkpoint), limit);
+    assert.equal(variants.get(id).contextTokens, limit);
+  }
+  assert.equal(agyLabExecutorBudget(512000), 512000);
   assert.equal(catalogue.models[execId].displayName, catalogue.models[regularId].displayName);
   assert.notEqual(catalogue.models[execId].model, catalogue.models[regularId].model);
   assert.ok(catalogue.models[execFastId]);
-  assert.equal(catalogue.models[equalExecId], undefined);
-  assert.equal(catalogue.models[smallExecId], undefined);
   // Hidden companions stay out of groupedModels and the first picker group.
   assert.equal(Object.keys(catalogue.groupedModels).some(id => id.startsWith(ORCHESTRATOR_EXEC_PREFIX)), false);
   assert.deepEqual(catalogue.agentModelSorts[0].groups, [
     { modelIds: ['gemini-4-neon-low', regularId, regularFastId, equalId, smallId] },
-    { modelIds: [execId, execFastId] },
+    { modelIds: [execId, execFastId, equalExecId, smallExecId] },
   ]);
   assert.ok(variants.has(execId));
 

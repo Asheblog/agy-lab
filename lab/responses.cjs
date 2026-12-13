@@ -220,6 +220,11 @@ function hasStrippedToolIds(request) {
 // `cache` carries the prompt-cache key, callable tools for a stable tool superset,
 // and checkpointed instruction updates to insert at history boundaries.
 function requestFor(connection, request, effort, cache = {}, serviceTier) {
+  const payload = buildRequest(connection, request, effort, cache, serviceTier);
+  return cache.executorWindow ? cache.executorWindow.apply(payload) : payload;
+}
+
+function buildRequest(connection, request, effort, cache, serviceTier) {
   if (!connection?.model) throw new Error('A model name is required');
   if (request.generationConfig?.responseMimeType &&
       request.generationConfig.responseMimeType !== 'text/plain') {
