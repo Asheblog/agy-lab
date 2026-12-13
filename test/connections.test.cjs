@@ -305,6 +305,32 @@ test('approval cannot overwrite a competing change to a connection', async conte
   assert.equal(connections.getConnection(gpt.id).supportsImages, true);
 });
 
+test('a fresh key can replace an unreadable saved key after approval', async context => {
+  const { connections, directory, electron } = desktopConnections(context);
+  const input = { baseUrl: 'https://example.test/v1', models: [{ id: 'gpt' }] };
+  const [gpt] = connections.saveDiscoveredModels({ ...input, apiKey: 'old' });
+  connections.setContextTokens(gpt.id, 128000);
+  const file = path.join(directory, 'model-connections.json');
+  const original = fs.readFileSync(file, 'utf8');
+  const decrypt = electron.safeStorage.decryptString;
+  electron.safeStorage.decryptString = value => {
+    const decoded = decrypt(value);
+    if (decoded === 'old') throw new Error('Saved key cannot be decrypted');
+    return decoded;
+  };
+  assert.throws(() => connections.getConnection(gpt.id), /cannot be decrypted/);
+  const replacement = { ...input, apiKey: 'new' };
+  assert.equal(await connections.saveDiscoveredModels(replacement, async ({ models }) => {
+    assert.deepEqual(models, ['gpt']);
+    return false;
+  }), null);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  const [saved] = await connections.saveDiscoveredModels(replacement, async () => true);
+  assert.equal(saved.id, gpt.id);
+  assert.equal(saved.contextTokens, 128000);
+  assert.equal(connections.getConnection(gpt.id).apiKey, 'new');
+});
+
 test('keeps SIWC and API key connections separate for the same model', async context => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-siwc-connections-'));
   context.after(() => fs.rmSync(directory, { recursive: true, force: true }));

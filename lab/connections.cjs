@@ -70,6 +70,18 @@ function decryptKey(key) {
   return key ? safeStorage.decryptString(Buffer.from(key, 'base64')) : '';
 }
 
+function sameStoredKey(saved, candidate, canReplace) {
+  if (saved === candidate) return true;
+  const next = decryptKey(candidate);
+  try {
+    return decryptKey(saved) === next;
+  } catch (error) {
+    if (!canReplace) throw error;
+    // A newly supplied key can repair unreadable storage, with the same explicit approval as a rotation.
+    return false;
+  }
+}
+
 function getConnection(id) {
   const row = records().find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
@@ -278,6 +290,7 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
     throw new Error('当前 ChatGPT 账号已变更，请重新获取订阅模型。');
   }
   if (isSiwc) { baseUrl = siwc.SIWC_RESOURCE_URL; key = undefined; }
+  const canReplace = !connectionId && Boolean(key) && typeof confirmReplacement === 'function';
   const saved = [];
   const uniqueModels = new Map(models.map(model => [model.id.trim(), model]));
   for (const [model, details] of uniqueModels) {
@@ -287,8 +300,8 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
       row = { id: randomUUID(), baseUrl, model, effortOverride: [...REASONING_EFFORTS] };
       if (key) row.key = key;
       rows.push(row);
-    } else if (!isSiwc && row.key !== key && decryptKey(row.key) !== decryptKey(key)) {
-      if (connectionId || !key || !confirmReplacement) {
+    } else if (!isSiwc && !sameStoredKey(row.key, key, canReplace)) {
+      if (!canReplace) {
         throw new Error(`模型 ${model} 已使用此地址的另一套 API 凭据。本次未保存。请复用该模型的连接，或在新连接中输入要替换的 API Key。`);
       }
       replacements.push(model);
