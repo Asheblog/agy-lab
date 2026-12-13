@@ -414,10 +414,13 @@ test('rejects unsupported, corrupt, incomplete and over-limit compressed generat
   const valid = gzipSync('{"model":"gemini-a"}');
   const oversized = gzipSync(JSON.stringify({ model: 'agy-ext-test', request: { contents: ['a'.repeat(2048)] } }));
   const paddedExternal = Buffer.concat([gzipSync('{"model":"agy-ext-test"}'), Buffer.alloc(2048)]);
+  const dictionaryBody = deflateSync('{"model":"gemini-a"}', { dictionary: Buffer.from('fixture dictionary') });
   for (const [body, encoding, type, status] of [
     [valid, 'custom', 'application/json', 415],
     [valid, 'gzip', 'application/octet-stream', 415],
     [Buffer.from('invalid gzip'), 'gzip', 'application/json', 400],
+    [Buffer.from('invalid brotli'), 'br', 'application/json', 400],
+    [dictionaryBody, 'deflate', 'application/json', 400],
     [valid.subarray(0, -2), 'gzip', 'application/json', 400],
     [Buffer.concat([valid, Buffer.alloc(8)]), 'gzip', 'application/json', 400],
     [gzipSync('{"request":{}}'), 'gzip', 'application/json', 400],

@@ -2,7 +2,7 @@
 
 const { Readable } = require('node:stream');
 const { finished } = require('node:stream/promises');
-const { createBrotliDecompress, createGunzip, createInflate } = require('node:zlib');
+const { constants: zlibConstants, createBrotliDecompress, createGunzip, createInflate } = require('node:zlib');
 const { modelOf } = require('./cloud-inventory.cjs');
 const { createGenerationBuffer, readGenerationBody, scanGenerationBody } = require('./generation-body.cjs');
 const { bodyTooLargeError } = require('./http-body.cjs');
@@ -13,6 +13,14 @@ const MAX_EXPANSION_RATIO = 128;
 const decoders = new Map([
   ['gzip', createGunzip], ['x-gzip', createGunzip], ['deflate', createInflate], ['br', createBrotliDecompress],
 ]);
+const brotliFormatErrors = new Set(Object.entries(zlibConstants)
+  .filter(([name]) => name.startsWith('BROTLI_DECODER_ERROR_FORMAT_'))
+  .map(([, code]) => code));
+
+function invalidCompressedData(error, encoding) {
+  return error.code === 'Z_DATA_ERROR' || error.code === 'Z_BUF_ERROR' || error.code === 'Z_NEED_DICT' ||
+    (encoding === 'br' && error.code?.startsWith('ERR__ERROR_FORMAT_') && brotliFormatErrors.has(error.errno));
+}
 
 function invalidCompressedGeneration() {
   return Object.assign(new Error('Could not identify the model in the compressed generation request'), {
@@ -115,7 +123,7 @@ async function readCompressedGeneration(request, encoding, options) {
     keepWire = true;
     return { ...original, model, valid, overflowed, compressed: true };
   } catch (error) {
-    if (error.code === 'Z_DATA_ERROR' || error.code === 'Z_BUF_ERROR') throw invalidCompressedGeneration();
+    if (invalidCompressedData(error, encoding)) throw invalidCompressedGeneration();
     throw error;
   } finally {
     stopped = true;
