@@ -282,7 +282,9 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
       if (part.functionResponse) collectToolResult(part.functionResponse);
       else parts.push(part);
     }
-    if (pendingResults.length && pendingResults.length >= pendingCalls.length) finishToolBatch();
+    // The host may split one batch over successive messages. Check all results before inferring missing IDs.
+    if (pendingResults.length && pendingResults.length >= pendingCalls.length &&
+        !contents[index + 1]?.parts?.some(part => part.functionResponse)) finishToolBatch();
     if (item.role === 'model') {
       // The provider requires every tool result before a user message with its attachments.
       if (parts.length) finishToolBatch();

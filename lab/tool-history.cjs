@@ -3,35 +3,35 @@
 function matchToolResults(calls, results) {
   const callsById = Map.groupBy(calls.filter(call => call.hostId), call => call.hostId);
   const resultsById = Map.groupBy(results.filter(result => result.id), result => result.id);
-  const available = new Set(calls.filter(call => !call.hostId ||
-    (callsById.get(call.hostId).length === 1 && !resultsById.has(call.hostId))));
   const matches = new Array(results.length);
+  const unresolved = new Map();
   for (const [index, result] of results.entries()) {
     const candidates = callsById.get(result.id);
-    if (candidates?.length !== 1 || resultsById.get(result.id).length !== 1) continue;
-    if (!result.name || result.name === candidates[0].name) matches[index] = candidates[0];
+    if (candidates) {
+      if (candidates.length === 1 && resultsById.get(result.id).length === 1 &&
+          (!result.name || result.name === candidates[0].name)) matches[index] = candidates[0];
+      continue;
+    }
+    if (!unresolved.has(result.name)) unresolved.set(result.name, []);
+    unresolved.get(result.name).push(index);
   }
-  // Reserve explicit and duplicate IDs before matching by name. An identified result may
-  // match a call whose ID is absent only when that name determines the pair uniquely.
-  for (const hasId of [true, false]) {
-    const byName = new Map();
-    for (const [index, result] of results.entries()) {
-      if (matches[index] || Boolean(result.id) !== hasId) continue;
-      if (hasId && callsById.has(result.id)) continue;
-      const positions = byName.get(result.name) ?? [];
-      positions.push(index);
-      byName.set(result.name, positions);
-    }
-    const candidates = Map.groupBy([...available].filter(call => !hasId || !call.hostId), call => call.name);
-    for (const [name, positions] of byName) {
-      const group = candidates.get(name) ?? [];
-      const [index] = positions;
-      const uniqueId = !hasId || resultsById.get(results[index].id).length === 1;
-      if (positions.length === 1 && group.length === 1 && uniqueId) matches[index] = group[0];
-      // Competing explicit IDs leave these calls unresolved. Do not give them to
-      // an unlabeled result in the next pass simply because its result was unique.
-      for (const call of group) available.delete(call);
-    }
+  if (!unresolved.size) return matches;
+  const available = calls.filter(call => !call.hostId ||
+    (callsById.get(call.hostId).length === 1 && !resultsById.has(call.hostId)));
+  const byName = Map.groupBy(available, call => call.name);
+  for (const [name, indexes] of unresolved) {
+    const group = byName.get(name) ?? [];
+    // Extra results make inference unsafe, including when only one of them carries an ID.
+    if (indexes.length > group.length) continue;
+    const identified = indexes.filter(i => results[i].id);
+    const anonymous = group.filter(call => !call.hostId);
+    if (identified.length > anonymous.length || identified.some(i => resultsById.get(results[i].id).length !== 1)) continue;
+    if (identified.length === 1 && anonymous.length === 1) matches[identified[0]] = anonymous[0];
+    // An identified result can only consume a call with a missing ID. If all such
+    // calls are reserved, a single remaining named call can still be paired.
+    const remaining = identified.length === anonymous.length ? group.filter(call => call.hostId) : group;
+    if (remaining.length !== 1 || indexes.length - identified.length !== 1) continue;
+    matches[indexes.find(i => !results[i].id)] = remaining[0];
   }
   return matches;
 }

@@ -108,6 +108,18 @@ test('a partially paired batch retains supported call IDs and later private reas
   assert.deepEqual(send().input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content), ['paired-private']);
 });
 
+test('extra results cannot claim an unnamed call by arriving first, including across host messages', () => {
+  for (const split of [false, true]) {
+    const results = [toolResult('read_file', 'unknown', 'first'), toolResult('read_file', undefined, 'second')];
+    const contents = [user, modelParts(call('read_file', undefined, 'one.txt'), call('read_file', 'ok', 'two.txt')),
+      modelParts(toolResult('read_file', 'ok', 'verified'), ...(split ? [results[0]] : results))];
+    if (split) contents.push(modelParts(results[1]));
+    const payload = chatRequest(connection, { contents });
+    assert.deepEqual(payload.messages.filter(item => item.role === 'tool').map(item => item.content), ['verified']);
+    assert.match(payload.messages.at(-1).content, /one\.txt.*\nRecorded outputs:.*first.*second/);
+  }
+});
+
 test('unpaired objects and attachments keep their history and do not impersonate the user', () => {
   const result = (id, direction, mimeType, data) => ({ functionResponse: {
     id, name: 'screenshot', response: { content: `${direction} output` },
