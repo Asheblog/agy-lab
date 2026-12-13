@@ -22,6 +22,8 @@ test('the CLI initializes its own catalogue and asks headless users to select a 
   const env = { HOME: dir, AGY_LAB_CLI_HOME: path.join(dir, 'config'), PATH: process.env.PATH };
   const cli = (...args) => run(process.execPath, [path.resolve(__dirname, '../lab/cli-launcher.cjs'), ...args], { env });
   await assert.rejects(cli('--remote-control'), /agy-lab mode google/);
+  await assert.rejects(cli('login', '--status'), /agy-lab mode google/);
+  await assert.rejects(cli('logout'), /agy-lab mode google/);
   for (const flags of [[], ['--new-project'], ['--model', 'work'], ['--']]) {
     await assert.rejects(cli(...flags, 'remote-control', 'status'), /仅支持当前会话远控/);
   }
@@ -197,7 +199,7 @@ test('Google mode hands the official CLI an isolated sign-in and a local split p
   const overrides = {
     GEMINI_API_KEY: 'should-not-pass', AGY_ADC_AUTH: '1', USE_AICODE: '1',
     AICODE_ENDPOINT_URL: 'https://aicode.invalid', AGY_USE_BAIC_FETCH_CONFIG: '1',
-    AGY_ENABLE_SHARED_SERVER: '1', AGY_CDE_SEAMLESS_AUTH: '1', AGY_UNIFIED_LOGIN: '1',
+    AGY_ENABLE_SHARED_SERVER: '1', AGY_ENABLE_HUB: '1', AGY_CDE_SEAMLESS_AUTH: '1', AGY_UNIFIED_LOGIN: '1',
   };
   const strippedKeys = [...Object.keys(overrides), 'TEST_PROVIDER_KEY'];
   // Stands in for the official CLI: records what it was given and calls one Lab model.
@@ -246,6 +248,11 @@ fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', 
   assert.ok(!args.includes('--settings'));
   assert.match(text, /SPLIT_OK/);
   assert.deepEqual(calls, [{ model: 'fixture', auth: 'Bearer local-only-test' }]);
+  await cli('login', '--status');
+  const login = JSON.parse(fs.readFileSync(report, 'utf8'));
+  assert.deepEqual(login.args, ['--gemini_dir', path.join(data, 'gemini'), '--app_data_dir', 'agy-lab-cli',
+    'login', '--status']);
+  assert.equal(login.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
   await assert.rejects(cli('--remote-control', '-p', 'hello'), /需要交互终端/);
   await assert.rejects(cli('--remote-control', 'remote-control', 'status'), /仅支持当前会话远控/);
   await cli('--remote-control', '--model', 'work', '-i', 'remote-control');
@@ -255,7 +262,7 @@ fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', 
   assert.equal(remote.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
   assert.equal(remote.env.TEST_PROVIDER_KEY, undefined);
   assert.match(remote.text, /SPLIT_OK/);
-  assert.deepEqual(calls[1], { model: 'fixture', auth: 'Bearer local-only-test' });
+  assert.deepEqual(calls.at(-1), { model: 'fixture', auth: 'Bearer local-only-test' });
   fs.writeFileSync(path.join(product, 'install.json'), JSON.stringify({ googleLogin: false }));
   await assert.rejects(cli('mode', 'google'), /不支持 Google 登录/);
 });

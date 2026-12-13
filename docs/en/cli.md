@@ -4,7 +4,7 @@
 
 ## Installation and Updates
 
-Prepare [Google's official agy](https://github.com/google-antigravity/antigravity-cli/releases) (`1.5.27`, `1.5.26`, `1.5.25`, or `1.5.16`), Python 3.9+, and Node.js 22+. Extract the entire [Standalone CLI Installer](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) and run inside the folder containing `INSTALL-CLI.txt`:
+Prepare [Google's official agy](https://github.com/google-antigravity/antigravity-cli/releases) (`1.5.25`–`1.5.30` or `1.5.16`), Python 3.9+, and Node.js 22+. Extract the entire [Standalone CLI Installer](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) and run inside the folder containing `INSTALL-CLI.txt`:
 
 | System | Install Command |
 | --- | --- |
@@ -57,7 +57,7 @@ Both `local` and `google` modes send a per-conversation cache routing ID (reused
 ## Google Sign-In Mode and Remote Control
 
 - **Switching Modes**: Run `agy-lab mode google` (switch back with `agy-lab mode local`). Google and Lab models share the same session through a local split proxy, forwarding Google traffic byte for byte.
-- **Isolation & Support**: Sign in to Google once inside the terminal; tokens live under `~/.agy-lab-cli/gemini/` without reading or writing original CLI or desktop logins. Supports official agy `1.5.16`, `1.5.25`, `1.5.26`, and `1.5.27` on Apple Silicon Macs, Windows x64/ARM64 (unsigned local copy), Linux x64 (glibc), and Linux ARM64 (glibc or musl). Windows and Linux ARM64 cross-builds have been verified. Live Google sign-in on those platforms is pending verification. Linux x64 musl supports `local` mode only. Enterprise (GCP) accounts are not supported yet.
+- **Isolation & Support**: Sign in to Google once inside the terminal; tokens live under `~/.agy-lab-cli/gemini/` without reading or writing original CLI or desktop logins. Supports official agy `1.5.16` and `1.5.25`–`1.5.30` on Apple Silicon Macs, Windows x64/ARM64 (unsigned local copy), Linux x64 (glibc), and Linux ARM64 (glibc or musl). Windows and Linux ARM64 cross-builds have been verified. Live Google sign-in on those platforms is pending verification. Linux x64 musl supports `local` mode only. Enterprise (GCP) accounts are not supported yet.
 - **Orchestrator**: Both planner and executor offer the account's regular chat models plus added Lab models (Gemini planning + third-party execution verified). The CLI offers five reasoning levels: `low`, `medium`, `high`, `xhigh`, and `max`.
 - **Remote Control**: In `google` mode after signing in, run `agy-lab --remote-control` (optionally with `--model MODEL_ID`), open the printed link with the same Google account, and select your computer. Keep the computer online and terminal open; enter `/remote-control off` to disconnect and stay local. Browser **Remote Conversations** are Google-hosted cloud sessions where Lab models are unavailable, and `agy-lab` rejects `--remote-agent`. See the [Official Remote Control guide](https://antigravity.google/docs/remote-control/).
 

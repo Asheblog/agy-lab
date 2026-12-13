@@ -23,7 +23,7 @@ AGY Lab provides a standalone **Antigravity Desktop** edition and a standalone *
 | [Desktop Lite](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | **Recommended for local workspaces.** Google sign-in, ChatGPT subscriptions, and third-party APIs; excludes SSH, WSL, and RT import. |
 | [Desktop Standard](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | For **WSL 2** or **SSH remote hosts** (bundles a matching Linux language server). |
 | [Desktop Google Import](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | Standard + Google account import from Refresh Tokens or JSON backups. |
-| [Standalone CLI](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | Standalone `agy-lab` CLI; requires official agy `1.5.27`, `1.5.26`, `1.5.25`, or `1.5.16`. |
+| [Standalone CLI](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | Standalone `agy-lab` CLI; requires official agy `1.5.25`–`1.5.30` or `1.5.16`. |
 
 ---
 
@@ -74,7 +74,7 @@ Update with `agy-lab update --check` / `agy-lab update`. For ChatGPT subscriptio
 | **Linux x64** | `2.36.0` – `2.40.0` | Experimental (build & Xvfb launch verified) |
 | **Linux ARM64** | `2.39.0` – `2.40.0` | Experimental (real-device verification pending) |
 | **SSH Remote Hosts** | Linux x64: `2.36.0` – `2.40.0`; ARM64: `2.39.0` – `2.40.0` | Experimental (unverified on real hosts) |
-| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`, `1.5.26`, `1.5.27` | `local` everywhere; `google` mode on macOS ARM64, Windows x64/ARM64, Linux x64 (glibc) and ARM64 (glibc/musl) |
+| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`–`1.5.30` | `local` everywhere; `google` mode on macOS ARM64, Windows x64/ARM64, Linux x64 (glibc) and ARM64 (glibc/musl) |
 
 The existing hardware and launch verification in the status column applies to `2.39.0` or earlier. All `2.40.0` platforms have been built, but real-account, UI, and platform-specific acceptance remains pending.
 

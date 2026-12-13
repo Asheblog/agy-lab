@@ -33,7 +33,7 @@ const CLOUD_CODE_UPSTREAM = 'https://daily-cloudcode-pa.googleapis.com';
 const AUTH_OVERRIDES = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_API_KEY', 'AGY_ADC_AUTH',
   'AGY_LLM_GATEWAY_URL', 'AGY_CLI_CDE_AUTH_ACTION', 'CLOUD_CODE_URL', 'USE_AICODE', 'AICODE_ENDPOINT_URL',
   'AGY_USE_BAIC_FETCH_CONFIG', 'AGY_USE_BAIC_FETCH_DEFAULT_CONFIG', 'AGY_CDE_ENTERPRISE_AUTH',
-  'AGY_CDE_SEAMLESS_AUTH', 'AGY_ACP_ENABLE_GATEWAY_AUTH', 'AGY_ENABLE_SHARED_SERVER', 'AGY_UNIFIED_LOGIN'];
+  'AGY_CDE_SEAMLESS_AUTH', 'AGY_ACP_ENABLE_GATEWAY_AUTH', 'AGY_ENABLE_SHARED_SERVER', 'AGY_ENABLE_HUB', 'AGY_UNIFIED_LOGIN'];
 const MODE_FILE = 'mode.json';
 const MODE_HINT = 'agy-lab mode google   使用 Google 登录，Google 模型与 Lab 模型同在一个会话\n' +
   'agy-lab mode local    只使用 Lab 模型，不需要 Google 登录（默认）';
@@ -274,6 +274,9 @@ async function main(args, directory = __dirname) {
     return triggerBackgroundCheck({ dataDir: data });
   };
   const googleMode = readMode(data) === 'google';
+  if (!googleMode && ['login', 'logout'].includes(options.command)) {
+    throw new Error('Google 登录和退出仅适用于 Google 模式。请先运行 agy-lab mode google。');
+  }
   if (options.remoteControl && !googleMode) {
     throw new Error('当前会话远控需要 Google 登录。请先运行 agy-lab mode google。');
   }

@@ -6,7 +6,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
+from bundle_cli_linux import LINUX_CLI_CAP_PATCHES, LINUX_CLI_LAYOUTS  # noqa: E402
 from bundle_cli_windows import WINDOWS_CLI_CAP_PATCHES, WINDOWS_CLI_LAYOUTS  # noqa: E402
+from install_cli import SUPPORTED_CLI_VERSIONS  # noqa: E402
 from bundle_login import (  # noqa: E402
     PE64Image,
     STORAGE_LITERALS,
@@ -213,8 +215,19 @@ class WindowsPEPatchTest(unittest.TestCase):
                     self.assertEqual(immediate, 7)
 
     def test_cli_layouts_cover_context_and_storage_names(self):
-        self.assertEqual(set(WINDOWS_CLI_CAP_PATCHES), {"1.5.16", "1.5.25", "1.5.26", "1.5.27"})
-        self.assertEqual(set(WINDOWS_CLI_CAP_PATCHES), set(WINDOWS_CLI_LAYOUTS))
+        for caps, layouts in ((WINDOWS_CLI_CAP_PATCHES, WINDOWS_CLI_LAYOUTS),
+                              (LINUX_CLI_CAP_PATCHES, LINUX_CLI_LAYOUTS)):
+            self.assertEqual(set(caps), set(SUPPORTED_CLI_VERSIONS))
+            self.assertEqual(set(caps), set(layouts))
+            for version, storage in (
+                ("1.5.28", "cli/backend/auth/unified.NewSlottedTokenStorage"),
+                ("1.5.29", "cli/backend/auth.newSlottedTokenStorage"),
+                ("1.5.30", "cli/backend/auth.newSlottedTokenStorage"),
+            ):
+                loads = layouts[version].loads
+                self.assertEqual({p.function for p in loads if p.literal == "unified"},
+                                 {"authclient.NewAuthClient", storage})
+                self.assertIn("main.resolveCLIAuthEnv", {p.function for p in loads if p.literal == "account"})
 
     def test_modern_desktop_and_cli_layouts_isolate_unified_storage(self):
         fallback_paths = {

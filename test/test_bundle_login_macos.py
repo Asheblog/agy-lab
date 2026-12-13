@@ -1,5 +1,6 @@
 import struct
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -11,7 +12,7 @@ from bundle_login import (  # noqa: E402
     IMAGE_BASE, MACOS_LAYOUTS, NATIVE_NAMES, _macos_native_offsets, literal_block, patch_macos_layout,
 )
 from bundle_cli import CLI_STORAGE_LITERALS, MACOS_CLI_CAP_OFFSETS, MACOS_CLI_LAYOUTS  # noqa: E402
-import tempfile  # noqa: E402
+from install_cli import SUPPORTED_CLI_VERSIONS  # noqa: E402
 
 
 def adrp_add_target(pc, adrp, add):
@@ -111,6 +112,7 @@ class MacLayoutTest(unittest.TestCase):
 
     def test_context_cap_versions_match_login_versions(self):
         self.assertEqual(set(MACOS_CAP_OFFSETS), set(MACOS_LAYOUTS))
+        self.assertEqual(set(MACOS_CLI_LAYOUTS), set(SUPPORTED_CLI_VERSIONS))
         self.assertEqual(set(MACOS_CLI_CAP_OFFSETS), set(MACOS_CLI_LAYOUTS))
 
     def test_cli_layout_redirects_every_load_to_its_own_names(self):
@@ -118,14 +120,8 @@ class MacLayoutTest(unittest.TestCase):
             "account": b"agy-lab-cli", "fallback": b".agy-cli", "plugin": b"agy-lab-cli.plugins",
             "byok": b"agy-lab-cli.byok", "unified": b"agy-lab-cli-unified",
         }
-        blocks = {
-            "1.5.16": literal_block(CLI_STORAGE_LITERALS, set())[0],
-            "1.5.25": CLI_STORAGE_LITERALS,
-            "1.5.26": CLI_STORAGE_LITERALS,
-            "1.5.27": CLI_STORAGE_LITERALS,
-        }
-        for version, block in blocks.items():
-            layout = MACOS_CLI_LAYOUTS[version]
+        for version, layout in MACOS_CLI_LAYOUTS.items():
+            block = literal_block(CLI_STORAGE_LITERALS, set())[0] if version == "1.5.16" else CLI_STORAGE_LITERALS
             with self.subTest(version=version), tempfile.TemporaryFile() as stream:
                 write_fixture(stream, layout)
                 patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
@@ -148,8 +144,9 @@ class MacLayoutTest(unittest.TestCase):
                     patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
 
     def test_refuses_an_unlisted_unified_cli_load(self):
-        for version in ("1.5.25", "1.5.26", "1.5.27"):
-            layout = MACOS_CLI_LAYOUTS[version]
+        for version, layout in MACOS_CLI_LAYOUTS.items():
+            if version == "1.5.16":
+                continue
             unified_loads = [load for load in layout.loads if load.literal == "unified"]
             self.assertTrue(unified_loads)
             self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})

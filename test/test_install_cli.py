@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -50,8 +51,10 @@ class CliInstallTest(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), original)
 
     def test_records_the_source_version_on_install_and_update(self):
-        self.assertEqual(install_cli.SUPPORTED_CLI_VERSIONS, ("1.5.16", "1.5.25", "1.5.26", "1.5.27"))
-        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.5.27")
+        self.assertEqual(install_cli.SUPPORTED_CLI_VERSIONS, (
+            "1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30",
+        ))
+        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.5.30")
         for version in install_cli.SUPPORTED_CLI_VERSIONS:
             with self.subTest(version=version):
                 self.write_source(version)
@@ -78,7 +81,8 @@ class CliInstallTest(unittest.TestCase):
         self.assertFalse(self.cli_dir.exists())
         entry.unlink()
         self.write_source("1.6.0")
-        with self.assertRaisesRegex(RuntimeError, r"目前支持 agy 1\.5\.16 / 1\.5\.25 / 1\.5\.26 / 1\.5\.27，"):
+        supported = " / ".join(install_cli.SUPPORTED_CLI_VERSIONS)
+        with self.assertRaisesRegex(RuntimeError, f"目前支持 agy {re.escape(supported)}，"):
             self.install()
         self.assertFalse(self.cli_dir.exists())
 
@@ -145,13 +149,15 @@ class PortableGoogleLoginTest(unittest.TestCase):
             "1.5.16": ("agy.exe", "agy"),
             "1.5.25": ("agy.exe", "agy"),
             "1.5.26": ("cli_windows_x64.exe", "antigravity"),
-            "1.5.27": ("antigravity.exe", "antigravity"),
         }
+        for version in install_cli.SUPPORTED_CLI_VERSIONS:
+            names.setdefault(version, ("antigravity.exe", "antigravity"))
         sources = [
             (version, fixtures / f"agy-cli-{version}" / platform / binary, entry)
             for version, (windows, linux) in names.items()
             for platform, binary, entry in (
                 ("windows_amd64", windows, "agy-lab.cmd"), ("linux_amd64", linux, "agy-lab"),
+                ("windows_x64", windows, "agy-lab.cmd"), ("linux_x64", linux, "agy-lab"),
                 ("windows_arm64", "antigravity.exe", "agy-lab.cmd"),
                 ("linux_arm64", "antigravity", "agy-lab"),
                 ("linux_arm64_musl", "antigravity", "agy-lab"),
