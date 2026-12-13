@@ -24,6 +24,7 @@ EDITED = "Lab 的 MCP 配置在同步期间被修改。为避免覆盖改动，�
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 FILE_GUARDS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 READ_FLAGS = os.O_RDONLY | FILE_GUARDS
+UNSUPPORTED_LINK = {errno.EXDEV, errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK}
 
 HOME = os.path.expanduser("~")
 ORIGINAL_GEMINI = os.path.join(HOME, ".gemini")
@@ -275,6 +276,11 @@ def read_state():
             or not all(value is None or is_sha256(value)
                        for value in (state["managedSha256"], state["pendingSha256"]))):
         raise SyncError("MCP 同步状态无效。")
+    copy_owner = state.get("backupCopy")
+    if copy_owner is not None and (
+            not state["hasBackup"] or not isinstance(copy_owner, list) or len(copy_owner) != 2
+            or any(type(value) is not int or value < 0 for value in copy_owner)):
+        raise SyncError("MCP 同步备份记录无效。")
     return state
 
 
@@ -311,6 +317,71 @@ def verify_backup(state, backup_hash):
         raise SyncError("MCP 同步备份 {} 缺失或已被修改。".format(BACKUP_NAME))
 
 
+def file_owner(fd):
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        raise SyncError("MCP 备份路径不是普通文件。")
+    return [info.st_dev, info.st_ino]
+
+
+def append_backup(target, fd):
+    source = os.open(target, READ_FLAGS)
+    try:
+        file_owner(source)
+        while True:
+            prefix = os.read(fd, 65536)
+            if not prefix:
+                break
+            if os.read(source, len(prefix)) != prefix:
+                raise SyncError("MCP 同步备份 {} 已被修改。".format(BACKUP_NAME))
+        while True:
+            chunk = os.read(source, 65536)
+            if not chunk:
+                return
+            rest = memoryview(chunk)
+            while rest:
+                rest = rest[os.write(fd, rest):]
+    finally:
+        os.close(source)
+
+
+def create_backup(target, backup, state):
+    try:
+        os.link(target, backup, follow_symlinks=False)
+        return
+    except OSError as error:
+        if error.errno not in UNSUPPORTED_LINK:
+            raise
+    source = checked_stat(target, "Lab MCP 配置")
+    if source is None:
+        raise SyncError(EDITED)
+    flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_APPEND | FILE_GUARDS
+    fd = os.open(backup, flags, source.st_mode & 0o777)
+    try:
+        write_state({**state, "backupCopy": file_owner(fd)})
+        append_backup(target, fd)
+    finally:
+        os.close(fd)
+
+
+def resume_backup(target, backup, state, target_hash, backup_hash, mark_mutated):
+    owner = state.get("backupCopy") if state else None
+    if (not owner or backup_hash is None or backup_hash == state["backupSha256"]
+            or target_hash != state["backupSha256"]):
+        return backup_hash
+    fd = os.open(backup, os.O_RDWR | os.O_APPEND | FILE_GUARDS)
+    try:
+        if file_owner(fd) != owner:
+            return backup_hash
+        mark_mutated()
+        append_backup(target, fd)
+    finally:
+        os.close(fd)
+    if read_lab_hash(target, "Lab MCP 配置") != target_hash:
+        raise SyncError(EDITED)
+    return read_lab_hash(backup, "Lab MCP 备份")
+
+
 def apply_separate(mark_mutated):
     state = read_state()
     target, backup = lab_config_paths()
@@ -320,6 +391,7 @@ def apply_separate(mark_mutated):
         return {"active": "separate", "sourceStatus": "separate", "serverCount": None}
     target_hash = read_lab_hash(target, "Lab MCP 配置")
     backup_hash = read_lab_hash(backup, "Lab MCP 备份")
+    backup_hash = resume_backup(target, backup, state, target_hash, backup_hash, mark_mutated)
     if not backup_is_at_target(state, target_hash, backup_hash):
         verify_backup(state, backup_hash)
         if state["hasBackup"]:
@@ -348,6 +420,7 @@ def apply_shared(mark_mutated):
     source = read_original_mcp_config()
     target_hash = read_lab_hash(target, "Lab MCP 配置")
     backup_hash = read_lab_hash(backup, "Lab MCP 备份")
+    backup_hash = resume_backup(target, backup, state, target_hash, backup_hash, mark_mutated)
     payload = source[0] if source is not None else EMPTY_CONFIG
     next_hash = sha256_bytes(payload)
 
@@ -378,17 +451,22 @@ def apply_shared(mark_mutated):
             }
 
     mark_mutated()
-    write_state({
+    pending = {
         **state,
         "managedSha256": target_hash,
         "pendingSha256": next_hash,
-    })
+    }
+    pending.pop("backupCopy", None)
+    write_state(pending)
     if move_backup:
         # Publish the old file once. The target can still have this hash if interrupted here.
-        os.link(target, backup, follow_symlinks=False)
+        create_backup(target, backup, pending)
+        verify_backup(state, read_lab_hash(backup, "Lab MCP 备份"))
+        if read_lab_hash(target, "Lab MCP 配置") != target_hash:
+            raise SyncError(EDITED)
     write_file_atomic(target, payload)
     write_state({
-        **state,
+        **pending,
         "managedSha256": next_hash,
         "pendingSha256": None,
     })

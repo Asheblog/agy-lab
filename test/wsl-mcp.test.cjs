@@ -63,6 +63,29 @@ function seedState(f, { saved = local, managed = null, pending = null }) {
   }));
 }
 
+function applyWithPython(f, mode, override) {
+  const helper = path.join(__dirname, '..', 'lab', 'wsl-mcp.py');
+  const program = `
+import errno, fcntl, os, runpy, sys
+main = runpy.run_path(sys.argv[1])["main"]
+runtime = main.__globals__
+${override}
+sys.exit(main(sys.argv[2]))
+`;
+  return new Promise((resolve, reject) => {
+    execFile('python3', ['-I', '-c', program, helper, mode], { env: { ...process.env, HOME: f.home } }, (error, stdout) => {
+      if (error) return reject(error);
+      resolve(JSON.parse(stdout));
+    });
+  });
+}
+
+const noLinks = `
+def unsupported_link(*args, **kwargs):
+    raise OSError(errno.EXDEV, "links unavailable")
+os.link = unsupported_link
+`;
+
 function assertRedacted(...parts) {
   const text = parts.map(part => typeof part === 'string' ? part : JSON.stringify(part)).join('\n');
   assert.doesNotMatch(text, /synthetic-(?:env-value|header-value|invalid-value|lab-edit)/);
@@ -104,9 +127,6 @@ test('holds the distro lock before reading the prior state during concurrent fir
   write(f.target, local, 0o600);
   write(f.source, originalJsonc, 0o600);
   const probe = `
-import fcntl, runpy, sys
-main = runpy.run_path(sys.argv[1])["main"]
-runtime = main.__globals__
 read_state = runtime["read_state"]
 def check_locked():
     with open(runtime["LOCK_FILE"], "rb") as lock:
@@ -116,21 +136,65 @@ def check_locked():
             return read_state()
     raise AssertionError("MCP helper read state without holding the transaction lock")
 runtime["read_state"] = check_locked
-sys.exit(main("shared"))
 `;
-  const helper = path.join(__dirname, '..', 'lab', 'wsl-mcp.py');
-  const applyWithProbe = () => new Promise((resolve, reject) => {
-    execFile('python3', ['-I', '-c', probe, helper], { env: { ...process.env, HOME: f.home } }, (error, stdout) => {
-      if (error) return reject(error);
-      resolve(JSON.parse(stdout));
-    });
-  });
-  const results = await Promise.all([applyWithProbe(), applyWithProbe(), f.apply('shared')]);
+  const results = await Promise.all([applyWithPython(f, 'shared', probe), applyWithPython(f, 'shared', probe), f.apply('shared')]);
   assert.ok(results.every(result => result.active === 'shared' && result.serverCount === 2));
   assert.equal(read(f.backup), local);
   await f.apply('separate');
   assert.equal(read(f.target), local);
   assert.equal(exists(f.backup), false);
+});
+
+test('WSL can save and restore an independent config without hard links', posixOnly, async context => {
+  const f = fixture(context);
+  write(f.target, local, 0o600);
+  write(f.source, originalJsonc, 0o600);
+  assert.deepEqual(await applyWithPython(f, 'shared', noLinks), { active: 'shared', sourceStatus: 'synced', serverCount: 2 });
+  assert.equal(read(f.backup), local);
+  assert.equal(read(f.target), expectedBytes);
+  assert.equal(read(f.source), originalJsonc);
+  await f.apply('separate');
+  assert.equal(read(f.target), local);
+  assert.equal(exists(f.backup), false);
+});
+
+test('WSL can complete a known partial backup before switching modes', posixOnly, async context => {
+  for (const mode of ['shared', 'separate']) {
+    const f = fixture(context);
+    write(f.target, local);
+    write(f.source, originalJsonc);
+    const interruption = noLinks + `
+def interrupted(target, fd):
+    with open(target, "rb") as config:
+        os.write(fd, config.read(13))
+    os._exit(13)
+runtime["append_backup"] = interrupted
+`;
+    await assert.rejects(applyWithPython(f, 'shared', interruption), { code: 13 });
+    assert.equal(read(f.target), local);
+    assert.equal(read(f.backup), local.slice(0, 13));
+    assert.equal((await f.apply(mode)).active, mode);
+    if (mode === 'shared') assert.equal(read(f.target), expectedBytes);
+    await f.apply('separate');
+    assert.equal(read(f.target), local);
+    assert.equal(exists(f.backup), false);
+  }
+});
+
+test('WSL fallback leaves a concurrently created backup and the live file alone', posixOnly, async context => {
+  const f = fixture(context);
+  write(f.target, local);
+  write(f.source, originalJsonc);
+  const compete = `
+def competing_link(target, backup, **kwargs):
+    with open(backup, "xb") as file:
+        file.write(b"another writer")
+    raise OSError(errno.EXDEV, "links unavailable")
+os.link = competing_link
+`;
+  await assert.rejects(applyWithPython(f, 'shared', compete), { code: 3 });
+  assert.equal(read(f.target), local);
+  assert.equal(read(f.backup), 'another writer');
 });
 
 for (const [label, content] of [

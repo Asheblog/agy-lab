@@ -7,6 +7,7 @@ const { isObject: object, parseMcpConfig, parseMcpConfigBuffer, mergeMcpServers 
 
 const LIMIT = 1024 * 1024;
 const IMPORT_DIRECTORY = '.agy-lab-mcp-import';
+const UNSUPPORTED_LINK = new Set(['EXDEV', 'EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK']);
 const FIELDS = new Set(['command', 'args', 'env', 'headers', 'url', 'serverUrl', 'httpUrl', 'type', 'transport', 'disabled', 'timeout', 'cwd']);
 const URL_FIELDS = ['url', 'serverUrl', 'httpUrl'];
 const PLACEHOLDER = /^\$\{[A-Za-z0-9_.:-]+\}$/;
@@ -117,36 +118,115 @@ function importPaths(directory) {
     staging,
     previous: path.join(staging, 'previous.json'),
     next: path.join(staging, 'next.json'),
-    linkProbe: path.join(staging, 'link-probe'),
+    claim: path.join(staging, 'copy-claim'),
   };
 }
 
-function clearImport({ staging, previous, next, linkProbe }) {
-  fs.rmSync(linkProbe, { force: true });
+function clearImport({ staging, previous, next, claim }) {
+  fs.rmSync(path.join(staging, 'link-probe'), { force: true }); // Remove probes left by older Lab builds.
+  fs.rmSync(claim, { force: true });
   fs.rmSync(next, { force: true });
   fs.rmSync(previous, { force: true });
   fs.rmdirSync(staging);
+}
+
+function identity(stat) {
+  return stat?.isFile() ? `${stat.dev}:${stat.ino}` : '';
+}
+
+function liveIdentity(file) {
+  return identity(fs.lstatSync(file, { bigint: true, throwIfNoEntry: false }));
+}
+
+function readImportFile(file) {
+  const stat = localStat(file);
+  if (!stat?.isFile() || stat.size > LIMIT) throw new Error('MCP 导入暂存文件无效。');
+  return fs.readFileSync(file);
+}
+
+function publishImport(paths, source, file) {
+  try {
+    fs.linkSync(paths[source], file);
+    return;
+  } catch (error) {
+    if (!UNSUPPORTED_LINK.has(error.code)) throw error;
+  }
+
+  const payload = readImportFile(paths[source]);
+  // Record ownership only for a copy. An external rename never changes the file this fd writes to.
+  const claim = fs.openSync(paths.claim, 'wx', 0o600);
+  let fd;
+  try {
+    fd = fs.openSync(file, 'ax', 0o600);
+    const owner = identity(fs.fstatSync(fd, { bigint: true }));
+    fs.writeFileSync(claim, `${source}:${owner}\n`);
+    if (fs.fstatSync(fd).size !== 0) throw new Error('MCP 配置已被其他程序更新。');
+    fs.writeFileSync(fd, payload);
+    if (liveIdentity(file) !== owner || fs.fstatSync(fd).size !== payload.length) {
+      throw new Error('MCP 配置已被其他程序更新。');
+    }
+  } finally {
+    fs.closeSync(claim);
+    if (fd !== undefined) fs.closeSync(fd);
+    else fs.unlinkSync(paths.claim); // Publishing never acquired the live path.
+  }
+}
+
+function finishClaim(paths, file) {
+  const claim = localStat(paths.claim);
+  if (!claim) return false;
+  if (!claim.isFile() || claim.size > 128) throw new Error('MCP 导入恢复标记无效。');
+  const match = /^(next|previous):(\d+:\d+)\n$/.exec(fs.readFileSync(paths.claim, 'utf8'));
+  if (!match || liveIdentity(file) !== match[2]) return false;
+  const payload = readImportFile(paths[match[1]]);
+  const flags = fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(file, flags);
+  try {
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (identity(stat) !== match[2] || stat.size > payload.length) return false;
+    const current = fs.readFileSync(fd);
+    // A same-file edit can still occur. Resume only a prefix of the staged bytes.
+    if (!payload.subarray(0, current.length).equals(current) || fs.fstatSync(fd).size !== current.length) return false;
+    fs.writeFileSync(fd, payload.subarray(current.length));
+    if (liveIdentity(file) !== match[2] || fs.fstatSync(fd).size !== payload.length) return false;
+    return match[1];
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function archiveImport(paths, name) {
+  const archive = `${paths.staging}.recovery-${randomUUID()}`;
+  fs.renameSync(paths.staging, archive);
+  return path.join(archive, `${name}.json`);
 }
 
 function recoverMcpImport(profile) {
   const paths = importPaths(path.join(profile, 'gemini', 'config'));
   // Untouched profiles need no import recovery, including those with a custom directory layout.
   if (!fs.lstatSync(paths.staging, { throwIfNoEntry: false })) return undefined;
-  const { file } = localMcpConfig(profile);
+  const { file, stat } = localMcpConfig(profile);
   if (!localStat(paths.staging)?.isDirectory()) throw new Error('MCP 导入暂存位置不是目录。');
   const previous = localStat(paths.previous);
-  if (previous) {
-    if (!previous.isFile()) throw new Error('MCP 导入备份不是普通文件。');
+  if (previous && !previous.isFile()) throw new Error('MCP 导入备份不是普通文件。');
+  if (localStat(paths.claim)) {
+    if (stat) {
+      const completed = finishClaim(paths, file);
+      if (!completed || (completed === 'next' && previous)) return archiveImport(paths, previous ? 'previous' : 'next');
+      clearImport(paths);
+      return undefined;
+    }
+    fs.unlinkSync(paths.claim);
+  }
+  if (previous && !stat) {
     try {
-      fs.linkSync(paths.previous, file);
+      publishImport(paths, 'previous', file);
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      // A different writer has supplied a new file. Retain both versions for recovery.
-      fs.rmSync(paths.next, { force: true });
-      const archive = `${paths.staging}.recovery-${randomUUID()}`;
-      fs.renameSync(paths.staging, archive);
-      return path.join(archive, 'previous.json');
+      return archiveImport(paths, 'previous');
     }
+  } else if (previous) {
+    return archiveImport(paths, 'previous');
   }
   clearImport(paths);
   return undefined;
@@ -168,6 +248,7 @@ function writeImport(profile, additions) {
   fs.mkdirSync(paths.staging, { mode: 0o700 });
   let published = false;
   let finished = false;
+  let interrupted = false;
 
   try {
     fs.writeFileSync(paths.next, output, { flag: 'wx', mode: 0o600 });
@@ -175,22 +256,24 @@ function writeImport(profile, additions) {
     const latest = localMcpConfig(profile);
     if (Boolean(latest.stat) !== Boolean(config.stat) || readExisting(latest).text !== existing.text) return false;
     if (latest.stat) {
-      // Check that a no-clobber publish and recovery are possible before moving the live file.
-      fs.linkSync(paths.next, paths.linkProbe);
-      fs.unlinkSync(paths.linkProbe);
       try { fs.renameSync(file, paths.previous); }
       catch (error) { if (error.code === 'ENOENT') return false; throw error; }
       if (readExisting({ file: paths.previous, stat: localStat(paths.previous) }).text !== existing.text) return false;
     }
-    try { fs.linkSync(paths.next, file); }
-    catch (error) { if (error.code === 'EEXIST') return false; throw error; }
+    try { publishImport(paths, 'next', file); }
+    catch (error) {
+      if (error.code === 'EEXIST') return false;
+      if (!localStat(paths.claim)) throw error;
+      interrupted = true;
+      throw new Error(`MCP 配置保存未完成，重启 Lab 后将尝试恢复。暂存配置位于 ${paths.staging}`, { cause: error });
+    }
     published = true;
     // An editor holding the old file open can still write to the captured version.
     finished = !latest.stat || readExisting({ file: paths.previous, stat: localStat(paths.previous) }).text === existing.text;
     return finished;
   } finally {
     if (finished) clearImport(paths);
-    else {
+    else if (!interrupted) {
       const archive = recoverMcpImport(profile);
       if (archive) {
         const result = published ? '已导入，但同时检测到其他修改。' : 'MCP 配置已被其他程序更新，本次导入取消。';
