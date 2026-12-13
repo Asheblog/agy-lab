@@ -34,11 +34,29 @@ test('discovers distinct model IDs with only the selected provider credential', 
   assert.deepEqual(models, [
     { id: 'model-2', reasoningEfforts: ['none', 'high'] },
     { id: 'model-3', supportsImages: false },
-    { id: 'model-10', contextTokens: 131072, supportsImages: true },
+    { id: 'model-10', contextTokens: 131072, providerContextTokens: 131072, supportsImages: true },
   ]);
   assert.equal(received.path, '/v1/models');
   assert.equal(received.headers.authorization, 'Bearer provider-test-key');
   assert.equal(received.headers['x-goog-api-key'], undefined);
+});
+
+test('keeps a provider-reported maximum separate from its ordinary window', async context => {
+  const baseUrl = await serverFor((_request, response) => {
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ data: [
+      { id: 'defaults', context_window: 500000, max_context_window: 872000 },
+      { id: 'local', context_length: 2048, max_context_length: 4096 },
+      { id: 'maximum-only', max_context_window: 131072 },
+      { id: 'unreported', context_window: '500000', max_context_window: -1 },
+    ] }));
+  }, context);
+  assert.deepEqual(await discoverModels({ baseUrl }), [
+    { id: 'defaults', contextTokens: 500000, providerContextTokens: 872000 },
+    { id: 'local', contextTokens: 2048, providerContextTokens: 4096 },
+    { id: 'maximum-only', providerContextTokens: 131072 },
+    { id: 'unreported' },
+  ]);
 });
 
 test('reports provider errors and rejects unsupported model-list responses', async context => {

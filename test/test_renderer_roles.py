@@ -501,6 +501,32 @@ class RendererRolesTest(unittest.TestCase):
             {"revision": 2, "planModel": 1202},
         ])
 
+    def test_follow_planner_is_per_conversation_for_cached_and_live_sends(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """
+            catalog = [
+                {value: 532, modelId: 'gemini-plan', label: 'Gemini'},
+                {value: 1202, modelId: 'agy-ext-worker-high', label: 'Worker'},
+                {value: 1203, modelId: 'agy-ext--exec-worker-high', label: 'Worker',
+                 tagDescription: 'agy-lab:planner:{"gemini-plan":786432,"agy-ext-large":800000}'},
+                {value: 1204, modelId: 'agy-ext--exec-worker-high--ctx786432', label: 'Worker'},
+                {value: 1205, modelId: 'agy-ext-large', label: 'Large'},
+                {value: 1206, modelId: 'agy-ext--exec-worker-high--ctx800000', label: 'Worker'},
+            ];
+            prefs={orchestratorModel:532,orchestratorExecutorModel:1202};
+            const first=resolveConfig('a');
+            current='1205:1202';
+            const second=resolveConfig('b');
+            current='532:1202';
+            const switched=resolveConfig('b');
+            revision=2;
+            const visible=renderProvider().orchestratorExecutors.map(item=>item.value);
+            catalog=catalog.filter(item=>item.value!==1204);
+            const missing=config('b');
+            console.log(JSON.stringify([first.config.executionModel,second.config.executionModel,
+              send(second).executionModel,send(first).executionModel,send(switched).executionModel,visible,missing]));
+        """)
+        self.assertEqual(result, [1204, 1206, 1206, 1204, 1204, [532, 1202, 1205], None])
+
     def test_unknown_selection_persistence_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "Unsupported runtime"):
             patch_source(NATIVE_PICKER)

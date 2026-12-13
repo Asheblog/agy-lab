@@ -10,6 +10,8 @@ from renderer_gemini import patch_gemini_models
 # The isolated hooks run without a browser, native credentials or UI interaction.
 SOURCE = """
 function agyLabParsePick(value){}
+function service(g){return {getUserStatus:async()=>g(u=>u.getUserStatus(Dc(Afa,{})))}}
+function cloud(b){return b.getAvailableModels(Dc(ufa,{forceRefresh:!0}))}
 async function status(a){
   const k=x=>x,l=k,f=()=>false;
   if(typeof a.getUserStatus!=="function")h==="clearStatus"&&p(MB(Dc(I.UserStatusSchema)));else{var {userStatus:m}=l(await k(a.getUserStatus()));if(!f()){return m}}
@@ -36,7 +38,7 @@ function note(Q){const message="Using your Gemini API key";const props={selected
 
 CHECK = """
 const assert=require('node:assert/strict');
-const Dc=(_,value)=>value;
+const Dc=(_,value)=>value,ufa={},Afa={};
 const state={},pref=()=>true,read=f=>f(state),scope=(a,b)=>b,flags={orchestrators:[],executors:[]};
 const local=()=>state.choices,remote=()=>({visibleModelConfigs:[{value:2200,modelId:'remote'}]});
 const suffix=/-high$/;
@@ -50,6 +52,12 @@ const userStatus={isUsingLocalGeminiApiKey:true,cascadeModelConfigData:{
   clientModelSorts:[{name:'Recommended',groups:[{modelLabels:['Gemini']}]}]}};
 (async()=>{
  const result=await status({getUserStatus:async()=>({userStatus})});
+ const localAgent=service(fn=>fn({getAvailableModels:async arg=>{
+   assert.equal(arg.forceRefresh,false);
+   return {response:{models:{gemini:{maxTokens:1048576,maxOutputTokens:65536,private:'omit'},other:{maxTokens:9}}}};
+ }}));
+ assert.deepEqual(await agyLabLocalPlannerModels(localAgent,userStatus.cascadeModelConfigData.clientModelConfigs),
+   [{id:'gemini',maxTokens:1048576,maxOutputTokens:65536}]);
  const choices=result.cascadeModelConfigData.clientModelConfigs.map(option);
  state.choices=choices;
  const [native,row,external]=choices;

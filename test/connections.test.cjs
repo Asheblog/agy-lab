@@ -122,7 +122,7 @@ test('same-host GPT connections remain separately selectable in normal and Gemin
   assert.deepEqual(gemini.models().models[0], before);
 });
 
-test('execution follows the model until explicitly set and can return to following it', context => {
+test('execution overrides stay independent and clearing them leaves the window up to the planner', context => {
   const { connections, directory } = desktopConnections(context);
   const file = path.join(directory, 'model-connections.json');
   const baseUrl = 'https://example.test/v1';
@@ -131,20 +131,20 @@ test('execution follows the model until explicitly set and can return to followi
     { id: 'custom', model: 'two', baseUrl, contextTokens: 512000, orchestratorContextTokens: 353000 },
   ]));
   const settings = () => connections.describeConnections().map(row =>
-    [row.orchestratorContextTokens, row.followsModelContext]);
-  assert.deepEqual(settings(), [[720000, true], [353000, false]]);
+    [row.contextTokens, row.orchestratorContextTokens]);
+  assert.deepEqual(settings(), [[720000, undefined], [512000, 353000]]);
   connections.setContextTokens('auto', 1000000);
   connections.setContextTokens('custom', 1000000);
-  assert.deepEqual(settings(), [[1000000, true], [353000, false]]);
+  assert.deepEqual(settings(), [[1000000, undefined], [1000000, 353000]]);
   // An explicit value stays fixed even if the ordinary window happens to match it.
   connections.setOrchestratorContextTokens('auto', 1000000);
   connections.setContextTokens('auto', 640000);
-  assert.deepEqual(settings(), [[1000000, false], [353000, false]]);
-  assert.equal(connections.setOrchestratorContextTokens('custom', null).orchestratorContextTokens, 1000000);
+  assert.deepEqual(settings(), [[640000, 1000000], [1000000, 353000]]);
+  assert.equal(Object.hasOwn(connections.setOrchestratorContextTokens('custom', null), 'orchestratorContextTokens'), false);
   assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file))[1], 'orchestratorContextTokens'), false);
   assert.throws(() => connections.setContextTokens('custom', null), /8K/);
   connections.setContextTokens('custom', 128000);
-  assert.deepEqual(settings(), [[1000000, false], [128000, true]]);
+  assert.deepEqual(settings(), [[640000, 1000000], [128000, undefined]]);
 });
 
 test('adds discovered models with an existing connection credential', context => {
@@ -173,12 +173,13 @@ test('adds discovered models with an existing connection credential', context =>
 
   // A reported context size fills an unset one; the user's own size survives a refetch.
   assert.equal(same.contextTokens, 512000);
-  assert.equal(same.orchestratorContextTokens, 512000);
+  assert.equal(same.orchestratorContextTokens, undefined);
+  assert.equal(same.providerContextTokens, undefined);
   const [reported] = connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] });
   assert.equal(reported.contextTokens, 400000);
-  assert.equal(reported.orchestratorContextTokens, 400000);
+  assert.equal(reported.orchestratorContextTokens, undefined);
   assert.equal(connections.setContextTokens(same.id, 128000).contextTokens, 128000);
-  assert.equal(connections.listConnections().find(row => row.id === same.id).orchestratorContextTokens, 128000);
+  assert.equal(connections.listConnections().find(row => row.id === same.id).orchestratorContextTokens, undefined);
   assert.equal(connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] })[0].contextTokens, 128000);
   assert.throws(() => connections.setContextTokens(same.id, 100), /8K/);
   assert.equal(connections.listConnections().find(row => row.id === same.id).contextTokens, 128000);
@@ -221,6 +222,22 @@ test('adds discovered models with an existing connection credential', context =>
   assert.equal(rediscover(true).supportsImages, false);
   assert.equal(connections.getConnection(same.id).supportsImages, false);
   assert.throws(() => connections.setImageSupport(same.id, 'yes'), /图片支持设置无效/);
+});
+
+test('refreshing provider capacity preserves manual ordinary and execution windows', context => {
+  const { connections } = desktopConnections(context);
+  const baseUrl = 'https://example.test/v1';
+  const save = (metadata = {}) => connections.saveDiscoveredModels({ baseUrl, models: [{ id: 'model', ...metadata }] })[0];
+  const { id } = save({ contextTokens: 500000, providerContextTokens: 872000 });
+  assert.equal(connections.listConnections()[0].providerContextTokens, 872000);
+  assert.equal(connections.describeConnections()[0].providerContextTokens, 872000);
+  connections.setContextTokens(id, 600000);
+  connections.setOrchestratorContextTokens(id, 353000);
+  assert.equal(save({ providerContextTokens: '900000' }).providerContextTokens, 872000);
+  const refreshed = save({ contextTokens: 500000, providerContextTokens: 1000000 });
+  assert.equal(refreshed.providerContextTokens, 1000000);
+  assert.equal(refreshed.contextTokens, 600000);
+  assert.equal(refreshed.orchestratorContextTokens, 353000);
 });
 
 test('refreshing the same API model preserves credentials and rejects any conflicting batch', context => {
@@ -325,7 +342,7 @@ test('keeps SIWC and API key connections separate for the same model', async con
   });
   assert.deepEqual(await connections.resolveConnection(subscription.id, signal), {
     siwcAccountId: 'account-a', effortOverride: REASONING_EFFORTS,
-    id: subscription.id, model: 'gpt-5.4', authType: 'siwc', baseUrl, contextTokens: 512000, orchestratorContextTokens: 512000, apiKey: 'test-oauth-token',
+    id: subscription.id, model: 'gpt-5.4', authType: 'siwc', baseUrl, contextTokens: 512000, apiKey: 'test-oauth-token',
   });
   let discoveryWait;
   mockUpstream(context, async (url, init) => {
@@ -335,9 +352,10 @@ test('keeps SIWC and API key connections separate for the same model', async con
       discoveryWait.started.resolve();
       await discoveryWait.finish.promise;
     }
-    return Response.json({ models: [{ slug: 'gpt-5.4', visibility: 'list' }] });
+    return Response.json({ models: [{ slug: 'gpt-5.4', visibility: 'list', context_window: 500000, max_context_window: 872000 }] });
   });
-  assert.deepEqual(await connections.discoverModels({ authType: 'siwc' }, signal), [{ id: 'gpt-5.4' }]);
+  assert.deepEqual(await connections.discoverModels({ authType: 'siwc' }, signal),
+    [{ id: 'gpt-5.4', contextTokens: 500000, providerContextTokens: 872000 }]);
 
   let activeId = 'account-a';
   context.mock.method(accounts, 'getActiveAccount', () => ({ id: activeId }));

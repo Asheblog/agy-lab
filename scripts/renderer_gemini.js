@@ -1,15 +1,35 @@
 // Keep the account's remote catalogue untouched. The local Gemini provider has
 // no Orchestrator row of its own, even when the account offers one.
-async function agyLabGeminiStatus(status, create, proto) {
+async function agyLabGeminiStatus(status, create, proto, service) {
     const config = status?.cascadeModelConfigData;
     if (!status?.isUsingLocalGeminiApiKey || !config?.clientModelConfigs?.length ||
         !window.__agyLabBridge?.invoke) return status;
     try {
-        const lab = await window.__agyLabBridge.invoke('gemini-external-models');
+        const planners = await agyLabLocalPlannerModels(service, config.clientModelConfigs);
+        const lab = await window.__agyLabBridge.invoke('gemini-external-models', planners);
         return agyLabAppendGeminiModels(status, lab, create, proto);
     } catch (error) {
         console.error('[AGY Lab] Could not load local models for Gemini API key mode', error);
         return status;
+    }
+}
+
+// ClientModelConfig omits numeric windows. Only send local model IDs and
+// token counts across the bridge, never the native account or its catalogue.
+async function agyLabLocalPlannerModels(service, options) {
+    if (!service?.agyLabLocalCatalogue) return [];
+    try {
+        const {response} = await service.agyLabLocalCatalogue();
+        const planners = [];
+        for (const {modelId, disabled} of options) {
+            const entry = response?.models?.[modelId];
+            if (disabled || !entry?.maxTokens) continue;
+            planners.push({id: modelId, maxTokens: entry.maxTokens, maxOutputTokens: entry.maxOutputTokens});
+        }
+        return planners;
+    } catch {
+        console.warn('[AGY Lab] Gemini planner windows unavailable. Using saved model limits.');
+        return [];
     }
 }
 
@@ -49,6 +69,7 @@ function agyLabAppendGeminiModels(status, lab, create, proto) {
         const modelOrAlias = create(proto.ModelOrAliasSchema, {choice: {case: 'model', value}});
         const option = create(proto.ClientModelConfigSchema, {
             modelId: id, modelOrAlias, label, supportedMimeTypes, iconDetails, supportsImages: model.supportsImages,
+            tagDescription: model.tagDescription,
         });
         option.agyLabByok = create(proto.ModelInfoSchema, {
             modelId: proto.Model.GOOGLE_GEMINI_INTERNAL_BYOM,

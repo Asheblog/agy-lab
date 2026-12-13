@@ -56,8 +56,8 @@ function nativeRoute() {
   return { ...route, rewriteExperiments: disableAicodeRouting, gemini };
 }
 
-function geminiModels() {
-  return gemini?.models() ?? { models: [], groupedModels: {} };
+function geminiModels(planners) {
+  return gemini?.models(planners) ?? { models: [], groupedModels: {} };
 }
 
 function geminiEnvironment(url) {

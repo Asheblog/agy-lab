@@ -6,13 +6,13 @@ const { randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
-const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts } = require('./model-discovery.cjs');
+const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts, providerContextTokensOf } = require('./model-discovery.cjs');
 const { effortsFor, wireApiChoosable } = require('./reasoning.cjs');
 const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-desktop.cjs');
-const { DEFAULT_CONTEXT_TOKENS, connectionLabel, contextTokensOf, orchestratorContextTokensOf } = require('./native-models.cjs');
+const { DEFAULT_CONTEXT_TOKENS, connectionLabel, contextTokensOf } = require('./native-models.cjs');
 
 function filename() {
   return path.join(app.getPath('userData'), 'model-connections.json');
@@ -33,12 +33,14 @@ function write(rows) {
 function publicRow(row) {
   const {
     id, model, baseUrl, reasoningEfforts, effortOverride, authType,
-    contextTokens, wireApi, orchestratorOnly, supportsImages,
+    contextTokens, orchestratorContextTokens, wireApi, orchestratorOnly, supportsImages,
   } = row;
+  const providerContextTokens = providerContextTokensOf(row.providerContextTokens);
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
-    orchestratorContextTokens: orchestratorContextTokensOf(row),
+    ...(orchestratorContextTokens != null && { orchestratorContextTokens }),
+    ...(providerContextTokens !== undefined && { providerContextTokens }),
     ...(wireApi ? { wireApi } : {}),
     ...(orchestratorOnly ? { orchestratorOnly } : {}),
     ...(typeof supportsImages === 'boolean' ? { supportsImages } : {}),
@@ -53,10 +55,7 @@ function publicRow(row) {
 }
 
 function listConnections() {
-  return labelConnections(records().map(publicRow));
-}
-
-function labelConnections(rows) {
+  const rows = records().map(publicRow);
   // Both pickers index by label. Gateways can expose the same model on different
   // paths, which may contain private information, so use the saved connection ID.
   for (const [label, group] of Map.groupBy(rows, connectionLabel)) {
@@ -103,15 +102,13 @@ function setOrchestratorContextTokens(id, value) {
 
 // What the connections window shows: the levels in effect and whether the user chose them.
 function describeConnections() {
-  return labelConnections(records().map(saved => {
-    const row = publicRow(saved);
+  return listConnections().map(row => {
     const speedOptions = speedsFor(row).map(({ id, field, label }) => ({ id, label, enabled: row[field] === true }));
     return {
       ...row, efforts: effortsFor(row), customEfforts: Boolean(row.effortOverride), wireApiChoosable: wireApiChoosable(row),
-      followsModelContext: saved.orchestratorContextTokens == null,
       ...(speedOptions.length && { speedOptions }),
     };
-  }));
+  });
 }
 
 // Sets the user's own levels for a connection, in the standard order; `null` returns to the
@@ -300,6 +297,8 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
     // A size the service reports fills only an unset one, so a user's choice survives a refetch.
     const reported = contextTokensOf(details.contextTokens);
     if (reported && !row.contextTokens) row.contextTokens = reported;
+    const providerContextTokens = providerContextTokensOf(details.providerContextTokens);
+    if (providerContextTokens !== undefined) row.providerContextTokens = providerContextTokens;
     if (row.supportsImages === undefined && typeof details.supportsImages === 'boolean') row.supportsImages = details.supportsImages;
     if (isSiwc) row.authType = 'siwc';
     const reasoningEfforts = normalizeReasoningEfforts(details.reasoningEfforts);

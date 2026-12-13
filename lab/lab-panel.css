@@ -473,6 +473,8 @@
   width: 60px;
   text-align: right;
 }
+.agy-lab-context input:placeholder-shown { width: 104px; text-align: left; }
+.agy-lab-context input:placeholder-shown + span { display: none; }
 .agy-lab-efforts {
   position: relative;
   font-size: 11.5px;

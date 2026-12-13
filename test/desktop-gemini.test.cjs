@@ -103,6 +103,41 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   assert.equal(remote.modelId, 'gemini-pro-coordinator');
 });
 
+test('Gemini key planner metadata selects the executor budget without touching the review configuration', async () => {
+  const { gemini } = setup();
+  const source = ['orchestrator_picks.js', 'renderer_gemini.js']
+    .map(file => fs.readFileSync(path.join(__dirname, '../scripts', file), 'utf8')).join('\n');
+  const native = { modelId: 'gemini', label: 'Gemini', modelOrAlias: { choice: { value: 7 } } };
+  const active = { isUsingLocalGeminiApiKey: true, cascadeModelConfigData: {
+    clientModelConfigs: [native], clientModelSorts: [], groupedModels: {},
+  } };
+  const service = { agyLabLocalCatalogue: async () => ({ response: { models: {
+    gemini: { maxTokens: 1048576, maxOutputTokens: 65536, account: 'private' },
+  } } }) };
+  const bridge = { invoke: async (command, planners) => {
+    assert.equal(command, 'gemini-external-models');
+    assert.equal(JSON.stringify(planners), '[{"id":"gemini","maxTokens":1048576,"maxOutputTokens":65536}]');
+    return gemini.models(planners);
+  } };
+  const create = (_, input) => ({ ...input });
+  const proto = { Model: { GOOGLE_GEMINI_INTERNAL_BYOM: 326 } };
+  for (let i = 1200; i < 1220; i++) proto.Model['PLACEHOLDER_M' + i] = 1000 + i;
+  const merge = vm.runInNewContext(source + '\nagyLabGeminiStatus', { window: { __agyLabBridge: bridge } });
+  const status = await merge(active, create, proto, service);
+  const options = status.cascadeModelConfigData.clientModelConfigs
+    .map(item => ({ ...item, value: item.modelOrAlias.choice.value }));
+  const resolve = vm.runInNewContext(source + '\n(pair,options,create,proto)=>agyLabKeyRequest(' +
+    'agyLabExecutionPair(pair,options),options,create,proto)');
+  const pair = Object.freeze({ planModel: 7, executionModel: 2201 });
+  const handoff = resolve(pair, options, create, proto);
+  assert.equal(handoff.planModel, 7);
+  assert.equal(handoff.executionModel, 0x4c410146);
+  assert.equal(handoff.agyLabByok.vertexModelId, 'gemini-api://127.0.0.1/models/agy-ext--exec-abc-high--ctx9830400111104000128000');
+  assert.equal(resolve({ planModel: 7 }, options, create, proto).agyLabByok, undefined);
+  assert.equal(options.find(item => item.value === 2201).agyLabByok.maxTokens, 640000);
+  assert.equal(native.agyLabByok, undefined);
+});
+
 test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Code or an external provider', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-key-test-'));
   const inventoryFile = path.join(dir, 'inventory.json');
@@ -134,6 +169,7 @@ test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Cod
     endpoint,
     '/v1/models/agy-ext-abc-high:streamGenerateContent',
     '/v1alpha/models/agy-ext-abc-high:streamGenerateContent',
+    '/v1beta/models/127.0.0.1/models/agy-ext--exec-abc-high--ctx983040:streamGenerateContent',
   ]) {
     assert.equal((await send(url)).status, 401);
     assert.equal((await send(url, 'not-the-local-key')).status, 401);
@@ -142,7 +178,7 @@ test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Cod
     assert.match(await accepted.text(), /"text":"ok"/);
   }
   assert.equal((await send('/v99/models/agy-ext-abc-high:streamGenerateContent', env.AGY_LAB_GM_KEY)).status, 404);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   assert.ok(calls.every(call => call.connection.apiKey === 'external-only'));
   assert.equal(JSON.stringify(calls).includes(env.AGY_LAB_GM_KEY), false);
   assert.equal((await send('/v1internal:ordinary', 'native-header')).status, 200);

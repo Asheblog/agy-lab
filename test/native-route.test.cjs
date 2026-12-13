@@ -133,7 +133,7 @@ test('keeps Orchestrator-only models out of the group the conversation picker sh
   assert.ok(variants.has(hiddenId));
 });
 
-test('native checkpoints use the executor’s real window, following its own model unless overridden', context => {
+test('native checkpoints keep ordinary slots, manual executor limits and hidden planner windows separate', context => {
   const file = path.join(temporaryDirectory(context), 'slots.json');
   const gpt = {
     id: CONNECTION_ID, model: 'gpt-6.2-sol', authType: 'siwc', effortOverride: ['high'], fastMode: true,
@@ -150,7 +150,7 @@ test('native checkpoints use the executor’s real window, following its own mod
   const withoutExec = injectCatalogue(officialCatalogue(), [gpt, equal, small], new SlotTable(file));
   assert.equal(Object.keys(withoutExec.catalogue.models).some(id => id.startsWith(ORCHESTRATOR_EXEC_PREFIX)), false);
 
-  // The active model supplies the budget. AGY owns the checkpoint and the shared history.
+  // The base slot also covers older catalogues without a known planner limit.
   const { catalogue, variants } = injectCatalogue(
     officialCatalogue(), [gpt, equal, small], new SlotTable(file), { includeOrchestratorExec: true },
   );
@@ -183,7 +183,9 @@ test('native checkpoints use the executor’s real window, following its own mod
   assert.equal(Object.keys(catalogue.groupedModels).some(id => id.startsWith(ORCHESTRATOR_EXEC_PREFIX)), false);
   assert.deepEqual(catalogue.agentModelSorts[0].groups, [
     { modelIds: ['gemini-4-neon-low', regularId, regularFastId, equalId, smallId] },
-    { modelIds: [execId, execFastId, equalExecId, smallExecId] },
+    { modelIds: [execId, execFastId, equalExecId, smallExecId,
+      execId + '--ctx128000', execId + '--ctx400000', execFastId + '--ctx128000', execFastId + '--ctx400000',
+      smallExecId + '--ctx400000', smallExecId + '--ctx512000'] },
   ]);
   assert.ok(variants.has(execId));
 

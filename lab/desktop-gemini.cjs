@@ -17,9 +17,14 @@ function desktopGemini({ route, slotTable, listConnections, appDataDir }) {
     handler(inventory) {
       return createDesktopGeminiHandler({ route, listConnections, appDataDir, token, inventory });
     },
-    models() {
+    models(planners = []) {
       // Use the exact same slots, labels, visibility and effort groups as Cloud Code.
-      const catalogue = route.rewriteCatalogue({ agentModelSorts: [{ groups: [] }] });
+      const models = Object.create(null);
+      for (const { id, maxTokens, maxOutputTokens } of planners) {
+        if (typeof id !== 'string' || !id || id.startsWith('agy-ext-') || !Number.isSafeInteger(maxTokens)) continue;
+        models[id] = { maxTokens, maxOutputTokens: Number.isSafeInteger(maxOutputTokens) ? maxOutputTokens : 0 };
+      }
+      const catalogue = route.rewriteCatalogue({ models, agentModelSorts: [{ groups: [] }] });
       const [visible, ...hidden] = catalogue.agentModelSorts[0].groups;
       const ids = visible?.modelIds ?? [];
       const roleIds = hidden.flatMap(group => group.modelIds);

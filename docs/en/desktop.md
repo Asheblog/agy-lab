@@ -37,11 +37,13 @@ Under **ChatGPT Subscription**, each added model can independently enable **Also
 
 ### Context windows
 
-Set these per connection in **Accounts & Models**, then restart Lab. **Ctx** applies to ordinary chats and Orchestrator planning. It defaults to the provider's reported size, or 512K if none is available. **Orch Exec** follows the executor model's own **Ctx** by default. For example, a model with a 512K window also gets 512K during execution.
+Set these per connection in **Accounts & Models**, then restart Lab. **Ctx** applies to ordinary chats and Orchestrator planning. It defaults to the provider's reported size, or 512K if none is available.
 
-Both fields accept 8K–10M. An explicit **Orch Exec** value stays in effect when you change **Ctx**. To follow **Ctx** again, clear the execution field and move focus away from it.
+Leave **Orch Exec** blank to follow the planner in the current conversation. Switching planners from 512K to 800K also changes the external executor's window from 512K to 800K. Other conversations and the executor's ordinary chats keep their own settings. Automatic selection respects a lower capacity reported by the executor's provider. If the planner catalogue has no usable limit, Lab uses the executor's ordinary window.
 
-AGY controls handoffs and compaction. When both roles use the same model and reasoning level, AGY can keep the task with the planner. When a handoff occurs, both roles share the conversation history. If you set the executor to 353K, compaction during execution can shorten the history available to the planner when it resumes. Increasing the limit does not restore previously compacted history.
+Both fields accept 8K–10M. Enter a value in **Orch Exec** to fix the execution window. Clear it and move focus away to follow the planner again. For older connections, fetching and saving the model list again can fill in missing provider capacity data while preserving manual settings.
+
+AGY controls handoffs and compaction. When both roles use the same model and reasoning level, AGY can keep the task with the planner. Both roles share the conversation history, so compaction during execution can shorten the history available to the planner when it resumes.
 
 ### Reasoning Levels
 

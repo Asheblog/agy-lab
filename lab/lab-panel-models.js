@@ -227,26 +227,26 @@
       if (!destroyed) (pickerCard.hidden ? fetchForm : pickerCard).scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
 
-    function tokenControl({ label, title, tokens, followsModelContext, onSave, statusText }) {
-      const size = String(tokens / 1000);
+    function tokenControl({ label, title, tokens, executor = false, onSave, statusText }) {
+      const followsPlanner = executor && tokens == null;
       const input = el('input', {
         className: 'agy-lab-input compact',
         type: 'number',
         min: '8',
         max: '10000',
         step: 'any',
-        value: followsModelContext ? '' : size,
-        placeholder: followsModelContext ? size : undefined,
+        value: followsPlanner ? '' : String(tokens / 1000),
+        placeholder: executor ? txt('跟随主模型', 'Use planner') : undefined,
         disabled: busy,
       });
       input.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
         try {
-          const reset = followsModelContext !== undefined && !input.value && !input.validity?.badInput;
+          const reset = executor && !input.value && !input.validity?.badInput;
           const saved = await onSave(reset ? null : Math.round(Number(input.value) * 1000));
           setStatus(statusText(saved, reset));
         } finally { await renderConnections(); }
       }));
-      return el('label', { className: 'agy-lab-context', title }, label, input, 'K');
+      return el('label', { className: 'agy-lab-context', title }, label, input, el('span', {}, 'K'));
     }
 
     function contextControl(row) {
@@ -265,13 +265,13 @@
     function orchestratorContextControl(row) {
       return tokenControl({
         label: txt('编排执行', 'Orch Exec'),
-        title: txt('留空跟随此模型的普通上下文，重启 Lab 后生效', 'Leave blank to use this model’s context window. Restart Lab to apply.'),
-        tokens: row.orchestratorContextTokens ?? row.contextTokens,
-        followsModelContext: row.followsModelContext,
+        title: txt('单位为 K，留空跟随当前会话的主模型上限，重启 Lab 后生效', 'In K tokens. Leave blank to follow this conversation’s planner. Restart Lab to apply.'),
+        tokens: row.orchestratorContextTokens,
+        executor: true,
         onSave: tokens => api.setOrchestratorContext(row.id, tokens),
         statusText: (saved, reset) => reset ? txt(
-          `${row.model} 的编排执行已恢复跟随普通上下文，重启 Lab 后生效。`,
-          `${row.model} execution now follows its context window. Restart Lab to apply.`,
+          `${row.model} 的编排执行已恢复跟随当前会话的主模型，重启 Lab 后生效。`,
+          `${row.model} execution will use the conversation’s planner window. Restart Lab to apply.`,
         ) : txt(
           `${row.model} 的编排执行上下文已设为 ${saved.orchestratorContextTokens / 1000}K，重启 Lab 后生效。`,
           `${row.model} orchestrator executor context set to ${saved.orchestratorContextTokens / 1000}K (restart to apply).`,

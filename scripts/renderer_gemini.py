@@ -30,10 +30,20 @@ def patch_gemini_models(source):
     if not binding:
         raise RuntimeError("Unsupported runtime: missing Gemini user status binding")
     create, proto = binding.groups()
+    # Use the same local language service as getUserStatus. The public Cloud
+    # Code wrapper forces a refresh, which is unnecessary for a cached catalogue.
+    models = re.search(rf'\.getAvailableModels\(({IDENT})\(({IDENT}),\{{forceRefresh:!0\}}\)\)', source)
+    if not models:
+        raise RuntimeError("Unsupported runtime: missing Gemini catalogue request")
+    source = replace_one(
+        source, rf'getUserStatus:async\(\)=>({IDENT})\({IDENT}=>{IDENT}\.getUserStatus\({IDENT}\({IDENT},\{{\}}\)\)\)',
+        rf'\g<0>,agyLabLocalCatalogue:()=>\1(client=>client.getAvailableModels({models[1]}({models[2]},{{forceRefresh:!1}})))',
+        "Gemini local catalogue client",
+    )
     hook = rf'(?:var|let) \{{userStatus:(?P<status>{IDENT})\}}=l\(await k\(a\.getUserStatus\(\)\)\);(?=if\(!f\(\)\))'
     source = replace_one(source, hook,
                          lambda m: m[0] + f'if({m["status"]}?.isUsingLocalGeminiApiKey)'
-                         f'{m["status"]}=await agyLabGeminiStatus({m["status"]},{create},{proto});',
+                         f'{m["status"]}=await agyLabGeminiStatus({m["status"]},{create},{proto},a);',
                          "Gemini local catalogue")
     source = replace_one(source, r'modelUrl:a\.modelUrl,modelId:a\.modelId\|\|void 0',
                          r'\g<0>,agyLabByok:a.agyLabByok,agyLabKeyNative:a.agyLabKeyNative', "Gemini local model option")

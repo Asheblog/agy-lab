@@ -52,7 +52,25 @@ function agyLabExecutionPair(pair, catalog) {
     const regular = catalog.find(item => item?.value === value);
     if (!regular?.modelId?.startsWith('agy-ext-') || agyLabIsExecutorCompanion(regular)) return pair;
     const execId = 'agy-ext--exec-' + regular.modelId.slice('agy-ext-'.length);
-    const exec = catalog.find(item => !item?.disabled && item?.modelId === execId && item?.value);
+    const find = id => catalog.find(item => !item?.disabled && item?.modelId === id && item?.value);
+    let exec = find(execId);
+    // AGY carries the mapping on the hidden entry, local to this catalogue.
+    const prefix = 'agy-lab:planner:';
+    if (exec?.tagDescription?.startsWith(prefix)) {
+        const planner = catalog.find(item => item?.value === pair.planModel);
+        if (!planner?.modelId) return null;
+        try {
+            const limits = JSON.parse(exec.tagDescription.slice(prefix.length));
+            if (Object.hasOwn(limits, planner.modelId)) {
+                const tokens = limits[planner.modelId];
+                if (!Number.isSafeInteger(tokens) || tokens <= 0) return null;
+                exec = find(execId + '--ctx' + tokens);
+            }
+        } catch (error) {
+            console.error('[AGY Lab] Invalid executor context mapping', error);
+            return null;
+        }
+    }
     // A missing companion must not silently ignore the execution model's configured limit.
     return exec ? {...pair, executionModel: exec.value} : null;
 }

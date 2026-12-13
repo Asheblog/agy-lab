@@ -7,6 +7,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { effortsFor } = require('./reasoning.cjs');
 const { speedsFor } = require('./subscription-speed.cjs');
+const {
+  HOST_OUTPUT_RESERVE, MAX_CONTEXT_TOKENS, executionLimit, executionWindows, plannerLimits,
+} = require('./execution-context.cjs');
 
 // Declare only formats the wire adapters can encode. Undeclared PDF, audio and video
 // stay on the host's native file-path fallback.
@@ -42,9 +45,7 @@ const SLOT_LAST = 1650;
 // declares that much more. The macOS build lifts the host's 256K cap (scripts/bundle_context.py).
 const DEFAULT_CONTEXT_TOKENS = 512000;
 const MIN_CONTEXT_TOKENS = 8000;
-const MAX_CONTEXT_TOKENS = 10000000;
 const OUTPUT_TOKENS = 32768;
-const HOST_OUTPUT_RESERVE = 40000;
 // OpenAI lists 128K output for GPT-5 and later (GPT-6.2 Sol/Astra checked 2026-11-26).
 const GPT_OUTPUT_TOKENS = 128000;
 const GPT_MODEL_PATTERN = /(?:^|\/)(?:gpt(?:[-.\s_]|$)|o[1-9](?:[-.\s_]|$)|chatgpt)/i;
@@ -143,19 +144,37 @@ function variantsFor(connection) {
   return groupsFor(connection).flatMap(group => group.variants);
 }
 
-function orchestratorContextTokensOf(connection) {
-  return connection?.orchestratorContextTokens ?? connection?.contextTokens ?? DEFAULT_CONTEXT_TOKENS;
-}
-
-function orchestratorExecVariantFor(connection, variant) {
-  const contextTokens = orchestratorContextTokensOf(connection);
+function executorVariant(connection, variant, contextTokens, alternate = false) {
+  const base = ORCHESTRATOR_EXEC_PREFIX + variant.id.slice(MODEL_PREFIX.length);
   return {
     ...variant,
-    id: ORCHESTRATOR_EXEC_PREFIX + variant.id.slice(MODEL_PREFIX.length),
+    id: alternate ? base + '--ctx' + contextTokens : base,
     contextTokens,
     outputTokens: outputTokensFor(connection, contextTokens),
     orchestratorExec: true,
   };
+}
+
+function executorVariants(catalogue, connections, variants) {
+  const planners = plannerLimits(catalogue, variants);
+  const byConnection = new Map(connections.map(row => [row.id, row]));
+  const windows = new Map();
+  const base = [], extra = [];
+  for (const variant of variants) {
+    const row = byConnection.get(variant.connectionId);
+    if (!windows.has(row.id)) windows.set(row.id, executionWindows(row, variant.contextTokens, planners));
+    const limits = windows.get(row.id);
+    const companion = executorVariant(row, variant, limits.base);
+    if (limits.tagDescription) companion.tagDescription = limits.tagDescription;
+    base.push(companion);
+    for (const [index, tokens] of limits.extra.entries()) {
+      const item = executorVariant(row, variant, tokens, true);
+      // A budget edit must not retire a new enum. A slot never changes model, effort or speed.
+      item.binding = companion.id + '--window' + index;
+      extra.push(item);
+    }
+  }
+  return base.concat(extra).filter(item => !Object.hasOwn(catalogue.models ?? {}, item.id));
 }
 
 class SlotTable {
@@ -223,6 +242,7 @@ function catalogueEntry(variant, slot) {
     supportedMimeTypes: { ...(supportsImages ? SUPPORTED_MIME_TYPES : TEXT_MIME_TYPES) },
     supportsThinking: Boolean(variant.effort),
     recommended: true,
+    ...(variant.tagDescription && { tagDescription: variant.tagDescription }),
     maxTokens: variant.contextTokens + Math.max(variant.outputTokens, HOST_OUTPUT_RESERVE),
     maxOutputTokens: variant.outputTokens,
     quotaInfo: { remainingFraction: 1 },
@@ -235,33 +255,25 @@ function catalogueEntry(variant, slot) {
 function injectCatalogue(catalogue, connections, slotTable, { includeOrchestratorExec = false } = {}) {
   const official = catalogue.models || {};
   const reserved = Object.values(official).map(entry => placeholderNumber(entry.model)).filter(Number.isInteger);
-  const connectionById = new Map(connections.map(item => [item.id, item]));
   const groups = connections.flatMap(groupsFor).filter(group => {
     const clash = group.variants.some(variant => variant.id in official) || group.group in (catalogue.groupedModels || {});
     if (clash) console.error(`外部模型 ${group.label} 与官方模型重名，已跳过。`);
     return !clash;
   });
   const regularVariants = groups.flatMap(group => group.variants);
-  // Stable executor IDs keep existing sessions and their provider caches separate.
-  // The renderer only maps an ID after the host has chosen a genuine two-model pair.
-  const execVariants = includeOrchestratorExec
-    ? regularVariants.flatMap(variant => {
-      const connection = connectionById.get(variant.connectionId);
-      const execVariant = orchestratorExecVariantFor(connection, variant);
-      return execVariant.id in official ? [] : [execVariant];
-    })
-    : [];
+  const execVariants = includeOrchestratorExec ? executorVariants(catalogue, connections, regularVariants) : [];
   const requested = [...regularVariants, ...execVariants];
-  const slots = slotTable.assign(requested.map(variant => variant.id), reserved);
-  const variants = requested.filter(variant => Object.hasOwn(slots, variant.id));
-  const skipped = requested.filter(variant => !Object.hasOwn(slots, variant.id));
+  const binding = variant => variant.binding ?? variant.id;
+  const slots = slotTable.assign(requested.map(binding), reserved);
+  const variants = requested.filter(variant => Object.hasOwn(slots, binding(variant)));
+  const skipped = requested.filter(variant => !Object.hasOwn(slots, binding(variant)));
   if (skipped.length) {
     console.error(`外部模型编号已用完，已跳过：${skipped.map(({ id, label }) => `${label} [${id}]`).join('、')}`);
   }
   const ids = variants.map(variant => variant.id);
   if (!variants.length) return { catalogue, variants: new Map(), skipped };
   const models = { ...official };
-  for (const variant of variants) models[variant.id] = catalogueEntry(variant, slots[variant.id]);
+  for (const variant of variants) models[variant.id] = catalogueEntry(variant, slots[binding(variant)]);
   const groupedModels = { ...catalogue.groupedModels };
   for (const group of groups) {
     const efforts = group.variants.filter(variant => variant.effort && Object.hasOwn(slots, variant.id))
@@ -295,11 +307,16 @@ function injectCatalogue(catalogue, connections, slotTable, { includeOrchestrato
 function resolveVariant(modelId, connections) {
   if (!modelId?.startsWith(MODEL_PREFIX)) return undefined;
   const isExec = modelId.startsWith(ORCHESTRATOR_EXEC_PREFIX);
-  const regularId = isExec ? MODEL_PREFIX + modelId.slice(ORCHESTRATOR_EXEC_PREFIX.length) : modelId;
+  const suffix = isExec && /--ctx([1-9]\d{0,7})$/.exec(modelId);
+  const base = suffix ? modelId.slice(0, suffix.index) : modelId;
+  const regularId = isExec ? MODEL_PREFIX + base.slice(ORCHESTRATOR_EXEC_PREFIX.length) : base;
   for (const connection of connections) {
     const variant = variantsFor(connection).find(item => item.id === regularId);
     if (!variant) continue;
-    return isExec ? orchestratorExecVariantFor(connection, variant) : variant;
+    if (!isExec) return variant;
+    const tokens = suffix ? Number(suffix[1]) : variant.contextTokens;
+    if (tokens > MAX_CONTEXT_TOKENS) return undefined;
+    return executorVariant(connection, variant, executionLimit(connection, tokens), Boolean(suffix));
   }
   return undefined;
 }
@@ -313,5 +330,5 @@ function contextTokensOf(value) {
 module.exports = {
   DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS,
   ORCHESTRATOR_EXEC_PREFIX, SUPPORTED_MIME_TYPES, SlotTable, connectionLabel, contextTokensOf, groupsFor, iconDetailsFor,
-  injectCatalogue, orchestratorContextTokensOf, resolveVariant, variantsFor,
+  injectCatalogue, resolveVariant, variantsFor,
 };

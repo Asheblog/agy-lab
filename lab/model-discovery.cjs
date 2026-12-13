@@ -12,11 +12,20 @@ function normalizeReasoningEfforts(value) {
   return [...new Set(value.filter(item => REASONING_EFFORTS.includes(item)))];
 }
 
-// Services name the context size differently: ChatGPT and OpenAI use `context_window`,
-// OpenRouter `context_length`, LM Studio `max_context_length`.
+function providerContextTokensOf(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+// Use the ordinary window as the connection's initial setting. Keep any separately
+// reported maximum for a planner-driven execution window, such as Codex's larger override.
 function reportedContext(model) {
-  const value = model.context_window ?? model.context_length ?? model.max_context_length;
-  return Number.isInteger(value) && value > 0 ? { contextTokens: value } : {};
+  const { context_window, context_length, max_context_window, max_context_length } = model;
+  const contextTokens = [context_window, context_length, max_context_length].find(providerContextTokensOf);
+  const providerContextTokens = [max_context_window, max_context_length, contextTokens].find(providerContextTokensOf);
+  return {
+    ...(contextTokens !== undefined && { contextTokens }),
+    ...(providerContextTokens !== undefined && { providerContextTokens }),
+  };
 }
 
 function reportedImageSupport(model) {
@@ -63,4 +72,4 @@ async function discoverModels({ baseUrl, apiKey, authType }, signal) {
   return [...models.values()].sort((left, right) => left.id.localeCompare(right.id, undefined, { numeric: true }));
 }
 
-module.exports = { REASONING_EFFORTS, discoverModels, normalizeReasoningEfforts };
+module.exports = { REASONING_EFFORTS, discoverModels, normalizeReasoningEfforts, providerContextTokensOf };

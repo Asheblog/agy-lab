@@ -135,7 +135,7 @@ function accountId(id) {
   if (typeof id !== 'string') throw new Error('该 ChatGPT 账号已移除。');
   return id;
 }
-register('gemini-external-models', () => require('./cloud-desktop.cjs').geminiModels());
+register('gemini-external-models', planners => require('./cloud-desktop.cjs').geminiModels(planners));
 register('siwc-accounts', accounts.list);
 register('siwc-add', async () => {
   discovery.abort('siwc');
