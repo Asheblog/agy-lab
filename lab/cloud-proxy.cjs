@@ -1,9 +1,10 @@
 'use strict';
 
 // Local pass-through in front of the Cloud Code endpoint used by the main language server.
-// Requests are forwarded to the official endpoint unchanged. The inventory sees request and
-// response bodies only to record their structure; header values are never passed to it.
+// Generation traffic to Google is forwarded unchanged. The inventory samples structure
+// and usage. It never receives header values or the cache observer's private fingerprints.
 const { randomUUID } = require('node:crypto');
+const { createNativeCacheObserver } = require('./native-cache-observer.cjs');
 const http = require('node:http');
 const { createProxyRequestPool } = require('./proxy-transport.cjs');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
@@ -53,7 +54,7 @@ function isWslUpload(request) {
     request.headers.connection === WSL_GENERATION_CONNECTION;
 }
 
-function collectResponse(incoming, inventory, request) {
+function collectResponse(incoming, inventory, request, observation) {
   const chunks = [];
   let size = 0;
   incoming.on('data', chunk => {
@@ -62,7 +63,7 @@ function collectResponse(incoming, inventory, request) {
   });
   incoming.on('end', () => {
     if (size > MAX_SAMPLE) return;
-    inventory.sampleResponse(request.method, request.url, Buffer.concat(chunks), incoming.headers);
+    inventory.sampleResponse(request.method, request.url, Buffer.concat(chunks), incoming.headers, observation);
   });
 }
 
@@ -202,7 +203,7 @@ function trackForward(inventory, request, streaming, { model, jsonParsingSkipped
   return { sample, finish, record };
 }
 
-async function forward({ upstream, transport, inventory }, request, response, { body, bodyFile, model, jsonParsingSkipped, rewrite }) {
+async function forward({ upstream, transport, inventory }, request, response, { body, bodyFile, model, jsonParsingSkipped, rewrite, observation }) {
   // Only origin-form paths are accepted, so a request can never redirect the proxy to another host.
   const target = new URL(upstream.origin + request.url);
   const streaming = body === undefined && bodyFile === undefined;
@@ -263,7 +264,9 @@ async function forward({ upstream, transport, inventory }, request, response, { 
     record(incoming.statusCode);
     response.writeHead(incoming.statusCode, incoming.statusMessage, forwardedHeaders(incoming.rawHeaders));
     if (earlyReply) response.flushHeaders();
-    if (inventory.wantsResponse(request.url)) collectResponse(incoming, inventory, request);
+    if (inventory.wantsResponse(request.url)) {
+      collectResponse(incoming, inventory, request, incoming.statusCode === 200 ? observation : undefined);
+    }
     incoming.pipe(response);
   };
   function onError(error) {
@@ -334,6 +337,7 @@ function expectProbe() {
 //   rewriteExperiments?(document, fetchCatalogue), modelPrefix? }.
 async function startCloudProxy({
   upstream, inventoryFile, external, resolveProxy, allowLoopback,
+  observeNativeCache = false,
   maxRequestBody = MAX_REQUEST_BODY,
   maxInMemoryRequestBody = Math.min(DEFAULT_SPOOL_THRESHOLD, maxRequestBody),
   spoolDir,
@@ -341,6 +345,7 @@ async function startCloudProxy({
   const upstreamUrl = new URL(upstream);
   if (upstreamUrl.pathname !== '/' || upstreamUrl.search) throw new Error('Cloud endpoint must be an origin');
   const inventory = new Inventory(inventoryFile);
+  const observe = observeNativeCache ? createNativeCacheObserver() : undefined;
   const transport = createProxyRequestPool({ resolveProxy, allowLoopback });
   const context = { upstream: upstreamUrl, transport, inventory };
   const externalGenerations = new Map();
@@ -449,7 +454,10 @@ async function startCloudProxy({
       rejectRequest(request, response, 400, UNCLASSIFIED_GENERATION);
       return;
     }
-    if (external.matches(model)) {
+    const isExternal = external.matches(model);
+    const observation = (isExternal || body.length <= sampleLimit)
+      ? observe?.(value, model, request.headers.authorization, isExternal) : undefined;
+    if (isExternal) {
       // External generations never reach Google and are listed apart from Google traffic.
       const envelope = value.model === model ? value : { ...value, model };
       const generation = serveExternal(request.method, '/agy-lab-external' + pathname, model, envelope, response);
@@ -462,7 +470,7 @@ async function startCloudProxy({
       return;
     }
     if (body.length && body.length <= MAX_SAMPLE) inventory.sampleRequest(request.method, request.url, value);
-    await forward(context, request, response, { body, model });
+    await forward(context, request, response, { body, model, observation });
   }
 
   const handle = async (request, response) => {

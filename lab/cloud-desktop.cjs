@@ -68,6 +68,7 @@ function geminiEnvironment(url) {
 function sharedProxy(officialEndpoint) {
   shared ??= startCloudProxy({
     upstream: officialEndpoint, inventoryFile: inventoryPath(), external: nativeRoute(),
+    observeNativeCache: true,
   }).catch(error => {
     shared = undefined;
     throw error;

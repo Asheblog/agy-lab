@@ -318,7 +318,7 @@ class Inventory {
     this.addSample(entry, 'requestShape', [document], false);
   }
 
-  sampleResponse(method, url, body, headers) {
+  sampleResponse(method, url, body, headers, observation) {
     const { entry, parsed } = this.entry(method, url);
     const target = SAMPLED[parsed.pathname];
     if (!target?.response || !body.length || body.length > MAX_SAMPLE) return;
@@ -330,6 +330,10 @@ class Inventory {
       return;
     }
     this.addSample(entry, 'responseShape', documents, Boolean(target.catalogue));
+    if (observation) {
+      const call = observation(documents);
+      entry.nativeCacheCalls = [...(entry.nativeCacheCalls || []), call].slice(-MAX_CALLS);
+    }
     if (target.orchestratorFlags) entry.orchestratorFlags = documents.flatMap(document => orchestratorFlags(document));
   }
 

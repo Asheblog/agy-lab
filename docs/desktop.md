@@ -109,6 +109,7 @@ Google 与 ChatGPT 均支持保存多个账号，同一时间各生效一个「�
 - **测试调用与 Best of N**：登录和获取模型列表不消耗生成；**测试对话**与速度测试各发起 1 次生成；**测试工具**成功会发起 2 次（调用工具 + 读取结果），均独立于会话请求清单。开启 **Best of N** 对比时，单选一个订阅模型也会按分支数并行运行；订阅接口不接受 `max_output_tokens`，无法由宿主输出上限推算额度（参见 [OpenAI 订阅接口限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)）。
 - **重试策略**　外部模型请求明确未送达时最多补试 5 次。可能已送达且尚未向宿主输出时，每次生成因瞬时断连最多补试 2 次，空回复最多补试 1 次，共用这 2 次机会。已开始输出后，Lab 在断流时可提示宿主重新发起请求。补试可能消耗额度。HTTP 错误和用户取消不补试。
 - **请求清单字段**　`generations` 包含工具纠正，`postAttempts` 包含建连失败，`usageReports` 只统计有用量回报的请求。输出总数已含推理。缓存命中率仅用服务端上报了缓存读数的输入计算，`unreportedPromptTokens` 为其余已知输入量，`null` 表示无有效样本。
+- **原生模型缓存**　在「显示云端请求清单」的 `/v1internal:streamGenerateContent` 下，`nativeCacheCalls` 最多保留 200 条采样。`cacheStatus` 为 `zero` 表示服务端明确返回 0，`unreported` 表示未返回缓存字段。`firstChangedContent` 从 1 开始，指上次历史中首条变化或缺失的消息。`checkpointObserved` 仅表示看到压缩请求。采样会跳过超限或缺少会话标识的请求，不能据此推断实际计费。
 - **订阅诊断**　桌面版在 Lab 数据目录的 `subscription-usage/` 按 UTC 日期保存最近 7 天的本地统计，每天最多两个 2 MiB 文件。记录含模型、会话和前缀的短哈希、重试原因及用量，不含账号、凭据、正文或工具参数。多次尝试时，`attemptUsage` 只列出服务端回报过用量的尝试。`recoveredTerminal` 和 `recoveredToolCalls` 标记已恢复的完整回复和工具调用。实际额度以账号页面为准。
 
 ---

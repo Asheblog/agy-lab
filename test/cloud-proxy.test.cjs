@@ -753,3 +753,49 @@ test('refuses requests from web pages, including rebound host names', async cont
   assert.equal(received.length, 0);
   assert.equal(await send({}), 200);
 });
+
+test('desktop pairs each Google request with its own SSE across external turns without changing wire bytes', async t => {
+  const { gzipSync } = require('node:zlib');
+  const message = value => 'data: ' + JSON.stringify({ response: value }) + '\r\n\r\n';
+  const sse = cache => message({ usageMetadata: { promptTokenCount: 268794, ...cache } }) +
+    message({ candidates: [{ finishReason: 'STOP' }] }) + 'data: [DONE]\r\n\r\n';
+  const replies = [sse({ cachedContentTokenCount: 0 }), sse({ cachedContentTokenCount: 261000 }), sse({})];
+  const external = { matches: id => id === 'agy-ext--exec-demo', handle: (_, res) => { res.end('local'); } };
+  let calls = 0;
+  const { proxy, received } = await fixture(t, (_req, res) => {
+    const reply = gzipSync(replies[calls++]);
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' });
+    res.write(reply.subarray(0, 8));
+    res.end(reply.subarray(8));
+  }, external, { observeNativeCache: true });
+  const path = '/v1internal:streamGenerateContent?alt=sse';
+  const request = {
+    labels: { cascade_id: 'private-case', trajectory_id: 'private-branch' }, sessionId: 'private-session',
+    contents: [{ role: 'user', parts: [{ text: 'private-text ' + '测'.repeat(320000) }] }],
+  };
+  const nativeBodies = [];
+  async function send(model) {
+    const body = '  ' + JSON.stringify({ model, requestType: 'agent', project: 'private-project', request }) + '\n';
+    if (!external.matches(model)) nativeBodies.push(Buffer.from(body));
+    const reply = await fetch(proxy.url + path, {
+      method: 'POST', body, headers: { 'content-type': 'application/json', authorization: 'Bearer private-test' },
+    });
+    return reply.text();
+  }
+  assert.equal(await send('gemini-neon-high'), replies[0]);
+  assert.equal(await send('agy-ext--exec-demo'), 'local');
+  request.contents.push({ role: 'model', parts: [{ text: 'done' }] });
+  assert.equal(await send('gemini-neon-high'), replies[1]);
+  request.contents[0].parts[0].text = 'revised';
+  assert.equal(await send('gemini-neon-high'), replies[2]);
+  assert.equal(calls, 3);
+  assert.deepEqual(received.map(r => r.body), nativeBodies);
+  assert.ok(received.every(r => r.headers.authorization === 'Bearer private-test'));
+  const snapshots = proxy.inventory.snapshot();
+  assert.doesNotMatch(JSON.stringify(snapshots), /private-/);
+  const trace = snapshots.find(r => r.path + '?alt=sse' === path).nativeCacheCalls;
+  assert.deepEqual(trace.map(r => r.cacheStatus), ['zero', 'hit', 'unreported']);
+  assert.equal(trace[1].externalRequests, 1);
+  assert.equal(trace[1].matchedContents, 1);
+  assert.equal(trace[2].firstChangedContent, 1);
+});
