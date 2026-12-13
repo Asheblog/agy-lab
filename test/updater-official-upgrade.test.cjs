@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { createZipWithPython } = require('./helpers/installer-zip.cjs');
 const test = require('node:test');
 
 const core = require('../lab/update-core.cjs');
@@ -37,18 +37,6 @@ function createMinimalAsar(pkgJson) {
   prefix.writeUInt32LE(paddedHeader.length + 4, 8);
   prefix.writeUInt32LE(header.length, 12);
   return Buffer.concat([prefix, paddedHeader, payload]);
-}
-
-function createZipWithPython(zipPath, files) {
-  execFileSync('python3', ['-c', `
-import json, sys, zipfile
-from pathlib import Path
-out = Path(sys.argv[1])
-entries = json.loads(sys.argv[2])
-with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-    for name, content in entries:
-        zf.writestr(name, content)
-`, zipPath, JSON.stringify(Object.entries(files))]);
 }
 
 async function writeStagedBuild(stagedPath, platform, info) {

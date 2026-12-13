@@ -7,6 +7,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { createZipWithPython } = require('./helpers/installer-zip.cjs');
 const { once } = require('node:events');
 const test = require('node:test');
 
@@ -555,19 +556,6 @@ function createMinimalAsar(json, internalPath = 'package.json') {
   prefix.writeUInt32LE(paddedHeader.length + 4, 8);
   prefix.writeUInt32LE(header.length, 12);
   return Buffer.concat([prefix, paddedHeader, payload]);
-}
-
-function createZipWithPython(zipPath, files) {
-  const spec = Object.entries(files);
-  execFileSync('python3', ['-c', `
-import json, sys, zipfile
-from pathlib import Path
-out = Path(sys.argv[1])
-entries = json.load(sys.stdin.buffer)
-with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-    for name, content in entries:
-        zf.writestr(name, content)
-`, zipPath], { input: JSON.stringify(spec) });
 }
 
 async function startServer(t, handler) {

@@ -10,6 +10,7 @@ const test = require('node:test');
 
 const { cachedUpdateNotice, runCliUpdate, triggerBackgroundCheck } = require('../lab/cli-update.cjs');
 const { CLI_ASSET } = require('../lab/update-core.cjs');
+const { createZipWithPython } = require('./helpers/installer-zip.cjs');
 
 const CURRENT = { product: 'Antigravity Lab CLI', version: '1.5.16', labVersion: '0.9.6' };
 const TARGET = '0.10.0';
@@ -39,12 +40,7 @@ function captureOutput() {
 
 function installerZip(dir, files) {
   const zip = path.join(dir, CLI_ASSET);
-  execFileSync('python3', ['-c', `
-import json, sys, zipfile
-with zipfile.ZipFile(sys.argv[1], 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-    for name, content in json.load(sys.stdin).items():
-        archive.writestr(f'installer/{name}', content)
-`, zip], { input: JSON.stringify(files) });
+  createZipWithPython(zip, files, 'installer/');
   return fs.readFileSync(zip);
 }
 
