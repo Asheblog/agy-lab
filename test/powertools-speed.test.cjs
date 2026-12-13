@@ -158,6 +158,10 @@ test('standalone Context & Speed patch embeds the exact shared core and keeps ba
   assert.ok(patch.endsWith('\n'));
   const source = inspectPatch(patch);
   assert.deepEqual(Buffer.from(source('lab-speed-core.mjs')), fs.readFileSync(path.join(root, 'scripts', 'lab_speed_core.mjs')));
+  const { agyLabExecutorBudget } = require('../lab/executor-budget.cjs');
+  assert.ok(source('metrics.mjs').includes(agyLabExecutorBudget.toString()));
+  assert.match(source('metrics.mjs'), /return agyLabExecutorBudget\(n\)/);
+  assert.match(source('metrics.mjs'), /turn.maxContext = agyLabExecutorBudget\(call.maxContextTokens\)/);
   assert.doesNotThrow(() => new vm.Script(source('panel-controls.js')));
   assert.match(source('models.mjs'), /import \{ [^\n]*SPEED_SAMPLE[^\n]* from '\.\/lab-speed-core\.mjs'/);
   const display = source('app.js');
