@@ -675,6 +675,19 @@ def patch_updater(app_root):
     update_file(path, transform)
 
 
+def patch_lab_pick_retention(app_root):
+    # The Lab-only retention decision must see the latest committed window's choices.
+    anchor = "            for (const [key, value] of Object.entries(changes)) {"
+    hook = "            changes = require('./lab/orchestrator-retention.cjs').retainPicks(currentItems, changes);"
+
+    def transform(source):
+        if "currentItems" not in source.partition(anchor)[0] or hook in source:
+            raise RuntimeError("Unsupported runtime: missing or already patched storage snapshot for Lab picks")
+        return replace_once(source, anchor, hook + "\n" + anchor, "Lab pick retention")
+
+    update_file(app_root / "dist" / "storage.js", transform)
+
+
 def patch_ipc_updater(app_root):
     path = app_root / "dist" / "ipcHandlers.js"
     variants = (
@@ -802,6 +815,7 @@ def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True, wsl_nat=Fal
     patch_menu(app_root)
     patch_updater(app_root)
     patch_ipc_updater(app_root)
+    patch_lab_pick_retention(app_root)
 
 
 def sign_item(original, target, entitlement_file):

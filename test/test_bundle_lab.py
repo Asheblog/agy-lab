@@ -5,7 +5,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
-from bundle_base import copy_lab  # noqa: E402
+from bundle_base import copy_lab, patch_lab_pick_retention  # noqa: E402
 
 
 class CopyLabTest(unittest.TestCase):
@@ -16,6 +16,19 @@ class CopyLabTest(unittest.TestCase):
                 copy_lab(PROJECT_ROOT / "lab", target, wsl_nat=wsl_nat)
                 self.assertFalse(list(target.glob("cli-*.cjs")))
                 self.assertEqual((target / "wsl-nat.cjs").is_file(), wsl_nat)
+
+    def test_lab_pick_retention_uses_the_snapshot_before_applying_the_patch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dist').mkdir()
+            storage = root / 'dist' / 'storage.js'
+            loop = "            for (const [key, value] of Object.entries(changes)) {"
+            storage.write_text("const currentItems = await read();\n" + loop + "}", encoding="utf-8")
+            patch_lab_pick_retention(root)
+            source = storage.read_text(encoding="utf-8")
+            self.assertLess(source.index(".retainPicks(currentItems, changes)"), source.index(loop))
+            with self.assertRaises(RuntimeError):
+                patch_lab_pick_retention(root)
 
     def test_module_requiring_an_excluded_cli_module_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:

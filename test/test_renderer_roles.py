@@ -226,6 +226,16 @@ class RendererRolesTest(unittest.TestCase):
             self.assertIn("Orchestrator Settings", message)
         self.assertEqual(fixed["reset"], {"planModel": 900})
 
+    def test_corrupted_conversation_pick_cannot_silently_use_global_roles(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """
+            current=-1;
+            const invalid=resolveConfig('damaged');
+            current=agyLabPickRole(current, 'planner', 532);
+            const valid=resolveConfig('damaged');
+            console.log(JSON.stringify([invalid.config,invalid.getLiveConfig(),valid.config]));
+        """)
+        self.assertEqual(result, [None, None, {"revision": 1, "planModel": 532, "executionModel": 1202}])
+
     def test_modern_live_and_cached_configs_preserve_blocked_roles(self):
         result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """
             choose(525);

@@ -3,6 +3,7 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 const {compileFunction} = require('node:vm');
+const {retainPicks} = require('../lab/orchestrator-retention.cjs');
 
 const source = readFileSync(join(__dirname, '../scripts/orchestrator_picks.js'), 'utf8');
 const loadHelpers = compileFunction(
@@ -24,6 +25,7 @@ function nativeStorage(initial = {}) {
         },
         updateItems(changes) {
             writes = writes.then(() => {
+                changes = retainPicks(disk, changes);
                 for (const [key, value] of Object.entries(changes)) {
                     if (value === null) delete disk[key];
                     else disk[key] = value;
@@ -267,4 +269,50 @@ test('renders symmetric planner and executor submenus with default option and tr
     });
     assert.equal(defaultTree.children[1].children[0].children[1].props['data-testid'], undefined);
     assert.equal(defaultTree.children[2], undefined);
+});
+
+test('a full catalogue cannot prune the choice concurrently refreshed in another window', async () => {
+    const prefix = 'agy-lab.orchestratorPick.';
+    for (const updateFirst of [true, false]) {
+        const data = Object.fromEntries(Array.from({length: 500}, (_, index) =>
+            [prefix + index, JSON.stringify([525, index])]));
+        const storage = nativeStorage({...data, 'host-setting': 'unchanged'});
+        const [a, b] = await Promise.all([openWindow(storage), openWindow(storage)]);
+        if (updateFirst) b.choose('0', '532:1205');
+        a.choose('new', 1202);
+        if (!updateFirst) b.choose('0', '532:1205');
+        await storage.settle();
+        const restored = (await openWindow(storage)).picks();
+        assert.equal(restored.new, 1202);
+        assert.equal(restored['0'], '532:1205');
+        assert.equal(restored['1'], undefined);
+        assert.equal(Object.keys(restored).length, 500);
+        assert.deepEqual(a.picks(), restored);
+        assert.deepEqual(b.picks(), restored);
+        assert.equal((await storage.getItems())['host-setting'], 'unchanged');
+    }
+});
+
+test('damaged selections are isolated, fail closed, and can be replaced in the same session', async () => {
+    const prefix = 'agy-lab.orchestratorPick.';
+    const storage = nativeStorage({
+        'agy-lab.orchestratorPicks': JSON.stringify([['previous', 1205], null, ['old', 'bad']]),
+        [prefix + 'broken']: '[',
+        [prefix + 'valid']: '[525,1]',
+    });
+    const errors = [];
+    const log = {error: message => errors.push(message)};
+    const a = await openWindow(storage, {}, log);
+    assert.deepEqual(a.picks(), {previous: 1205, old: -1, broken: -1, valid: 525});
+    assert.ok(errors.length);
+    const {agyLabParsePick, agyLabPickRole} = loadHelpers(log);
+    assert.equal(agyLabParsePick(a.picks().broken).planner, -1);
+    a.choose('broken', agyLabPickRole(a.picks().broken, 'executor', 1202));
+    a.choose('old', 'default');
+    await storage.settle();
+    await storage.updateItems({[prefix + 'other']: '{}', [prefix + 'valid']: '[532,2]'});
+    assert.equal(a.picks().other, -1);
+    assert.equal(a.picks().valid, 532);
+    assert.equal((await openWindow(storage, {}, log)).picks().broken, '0:1202');
+    assert.equal(a.picks().old, 'default');
 });
