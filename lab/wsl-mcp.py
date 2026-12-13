@@ -8,6 +8,7 @@ Exit codes: 0 applied (prints one JSON summary line to stdout),
 """
 
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -21,13 +22,15 @@ EMPTY_CONFIG = b'{\n  "mcpServers": {}\n}\n'
 BACKUP_NAME = "mcp_config.json.lab-local"
 EDITED = "Lab 的 MCP 配置在同步期间被修改。为避免覆盖改动，请先移走修改后的 mcp_config.json，再重启 Lab。"
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
-READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+FILE_GUARDS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+READ_FLAGS = os.O_RDONLY | FILE_GUARDS
 
 HOME = os.path.expanduser("~")
 ORIGINAL_GEMINI = os.path.join(HOME, ".gemini")
 LAB_ROOT = os.path.join(HOME, ".agy-lab")
 LAB_GEMINI = os.path.join(LAB_ROOT, "gemini")
 STATE_FILE = os.path.join(LAB_GEMINI, "mcp-sync-state.json")
+LOCK_FILE = os.path.join(LAB_GEMINI, "mcp-sync.lock")
 
 
 class SyncError(Exception):
@@ -323,7 +326,11 @@ def apply_separate(mark_mutated):
             if target_hash is not None and not is_managed(target_hash, state):
                 raise SyncError(EDITED)
             mark_mutated()
-            os.replace(backup, target)
+            if target_hash == backup_hash and os.path.samefile(backup, target):
+                # Backup published, but the shared snapshot was never installed.
+                os.unlink(backup)
+            else:
+                os.replace(backup, target)
         elif is_managed(target_hash, state):
             mark_mutated()
             os.unlink(target)
@@ -373,11 +380,12 @@ def apply_shared(mark_mutated):
     mark_mutated()
     write_state({
         **state,
-        "managedSha256": None if move_backup else target_hash,
+        "managedSha256": target_hash,
         "pendingSha256": next_hash,
     })
     if move_backup:
-        os.replace(target, backup)
+        # Publish the old file once. The target can still have this hash if interrupted here.
+        os.link(target, backup, follow_symlinks=False)
     write_file_atomic(target, payload)
     write_state({
         **state,
@@ -391,6 +399,21 @@ def apply_shared(mark_mutated):
     }
 
 
+def apply_locked(mode, mark_mutated):
+    for parent in (LAB_ROOT, LAB_GEMINI):
+        checked_stat(parent, "Lab 数据目录", directory=True)
+    os.makedirs(LAB_GEMINI, mode=0o700, exist_ok=True)
+    fd = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR | FILE_GUARDS, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise SyncError("MCP 同步锁不是普通文件。")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return apply_shared(mark_mutated) if mode == "shared" else apply_separate(mark_mutated)
+    finally:
+        # Keep the lock inode so waiting and new processes always lock the same file.
+        os.close(fd)
+
+
 def main(mode):
     mutated = [False]
 
@@ -400,7 +423,7 @@ def main(mode):
     try:
         if mode not in ("shared", "separate"):
             raise SyncError("MCP 同步模式无效。")
-        result = apply_shared(mark_mutated) if mode == "shared" else apply_separate(mark_mutated)
+        result = apply_locked(mode, mark_mutated)
     except SyncError as error:
         sys.stderr.buffer.write(str(error).encode("utf-8", "replace"))
         return 3 if mutated[0] else 2

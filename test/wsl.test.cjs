@@ -219,6 +219,27 @@ test('LINK_SCRIPT seeds missing originals: empty Skills directories, the Lab cop
   assert.equal(fs.existsSync(path.join(home, '.agy-lab/gemini/GEMINI.md')), false);
 });
 
+test('LINK_SCRIPT preserves original symlinks with unavailable targets', posixOnly, context => {
+  const { root, home } = linkFixture();
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const original = path.join(home, '.gemini/GEMINI.md');
+  const lab = path.join(home, '.agy-lab/gemini/GEMINI.md');
+  const external = path.join(home, 'offline.md');
+  for (const file of [original, lab]) fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.symlinkSync(external, original);
+  fs.writeFileSync(lab, 'Lab rules');
+
+  runLinkScript(home);
+  assert.equal(fs.readlinkSync(original), external);
+  assert.equal(fs.lstatSync(lab).isFile(), true);
+  assert.equal(fs.readFileSync(lab, 'utf8'), 'Lab rules');
+
+  fs.writeFileSync(external, 'Original rules');
+  runLinkScript(home);
+  assert.equal(fs.readlinkSync(original), external);
+  assert.equal(fs.readFileSync(lab, 'utf8'), 'Original rules');
+});
+
 test('marks WSL active as soon as server preparation starts', async context => {
   const Module = require('node:module');
   const wsl = require('../lab/wsl.cjs');

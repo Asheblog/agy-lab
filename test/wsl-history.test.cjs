@@ -73,6 +73,23 @@ test('leaves a distro unchanged when a project cannot be merged', posixOnly, asy
   assert.deepEqual(fs.readdirSync(path.join(original, 'config/projects')), []);
 });
 
+test('restores separate projects without a Lab conversation directory', posixOnly, async context => {
+  const { lab, original, apply } = fixture(context);
+  const labProjects = path.join(lab, 'config/projects');
+  const originalProjects = path.join(original, 'config/projects');
+  writeProject(labProjects, { id: 'lab', name: 'Lab' });
+  writeProject(originalProjects, { id: 'original', name: 'Original' });
+
+  await apply('shared');
+  assert.equal(fs.lstatSync(labProjects).isSymbolicLink(), true);
+  fs.rmSync(path.join(lab, 'agy-lab'), { recursive: true });
+  await apply('separate');
+
+  assert.equal(fs.lstatSync(labProjects).isDirectory(), true);
+  assert.deepEqual(fs.readdirSync(labProjects), ['lab.json']);
+  assert.deepEqual(fs.readdirSync(originalProjects).sort(), ['lab.json', 'original.json']);
+});
+
 test('separate history needs no Python in a distro that never shared', posixOnly, async context => {
   const { home } = fixture(context);
   const bin = path.join(home, 'bin');

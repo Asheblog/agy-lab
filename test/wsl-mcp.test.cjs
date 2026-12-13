@@ -99,6 +99,40 @@ test('syncs a distro global MCP config one-way (including JSONC and empty files)
   assert.equal(exists(f.state), false);
 });
 
+test('holds the distro lock before reading the prior state during concurrent first syncs', posixOnly, async context => {
+  const f = fixture(context);
+  write(f.target, local, 0o600);
+  write(f.source, originalJsonc, 0o600);
+  const probe = `
+import fcntl, runpy, sys
+main = runpy.run_path(sys.argv[1])["main"]
+runtime = main.__globals__
+read_state = runtime["read_state"]
+def check_locked():
+    with open(runtime["LOCK_FILE"], "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return read_state()
+    raise AssertionError("MCP helper read state without holding the transaction lock")
+runtime["read_state"] = check_locked
+sys.exit(main("shared"))
+`;
+  const helper = path.join(__dirname, '..', 'lab', 'wsl-mcp.py');
+  const applyWithProbe = () => new Promise((resolve, reject) => {
+    execFile('python3', ['-I', '-c', probe, helper], { env: { ...process.env, HOME: f.home } }, (error, stdout) => {
+      if (error) return reject(error);
+      resolve(JSON.parse(stdout));
+    });
+  });
+  const results = await Promise.all([applyWithProbe(), applyWithProbe(), f.apply('shared')]);
+  assert.ok(results.every(result => result.active === 'shared' && result.serverCount === 2));
+  assert.equal(read(f.backup), local);
+  await f.apply('separate');
+  assert.equal(read(f.target), local);
+  assert.equal(exists(f.backup), false);
+});
+
 for (const [label, content] of [
   ['malformed', `{"mcpServers":${invalidText}}`],
   ['non-standard NaN', '{"mcpServers":NaN}'],
@@ -162,6 +196,26 @@ test('recovers WSL MCP sync after interruption in pending state', posixOnly, asy
   assert.equal(read(f.target), local);
   assert.equal(exists(f.backup), false);
   assert.equal(exists(f.state), false);
+});
+
+test('recovers when WSL stopped after linking the backup but before replacing the live file', posixOnly, async context => {
+  for (const mode of ['shared', 'separate']) {
+    const f = fixture(context);
+    write(f.target, local);
+    fs.linkSync(f.target, f.backup);
+    seedState(f, { saved: local, managed: local, pending: pendingSource });
+    write(f.source, originalJsonc);
+
+    assert.equal((await f.apply(mode)).active, mode);
+    if (mode === 'shared') {
+      assert.equal(read(f.target), expectedBytes);
+      assert.equal(read(f.backup), local);
+    }
+    assert.equal((await f.apply('separate')).active, 'separate');
+    assert.equal(read(f.target), local);
+    assert.equal(exists(f.backup), false);
+    assert.equal(exists(f.state), false);
+  }
 });
 
 test('rejects invalid WSL MCP sync state before touching the config or backup', posixOnly, async context => {

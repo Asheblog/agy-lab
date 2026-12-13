@@ -32,8 +32,19 @@ function freeName(base) {
   return name;
 }
 
-function moveInto(from, to) {
+function moveInto(from, to, seedRules = false) {
   fs.mkdirSync(path.dirname(to), { recursive: true });
+  if (seedRules) {
+    // Another app can create the original between the initial check and publication.
+    try {
+      fs.linkSync(from, to);
+    } catch (error) {
+      if (!['EXDEV', 'ENOTSUP', 'EPERM'].includes(error.code)) throw error;
+      fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+    }
+    fs.unlinkSync(from);
+    return;
+  }
   try {
     fs.renameSync(from, to);
     return;
@@ -57,7 +68,11 @@ function linkOne(labDir, originalDir, { rel, dir }, platform) {
   const target = path.join(labDir, rel);
   const notes = [];
   let seedFromLab = false;
-  if (!fs.existsSync(source)) {
+  const original = fs.lstatSync(source, { throwIfNoEntry: false });
+  if (original?.isSymbolicLink() && !fs.existsSync(source)) {
+    throw new Error(`the original link target is unavailable: ${source}`);
+  }
+  if (!original) {
     const current = fs.lstatSync(target, { throwIfNoEntry: false });
     seedFromLab = Boolean(current && !current.isSymbolicLink());
     if (!seedFromLab) {
@@ -87,7 +102,7 @@ function replaceWithLink(target, source, dir, platform, seedFromLab = false) {
   try {
     if (current) {
       const destination = seedFromLab ? source : freeName(`${target}.lab-local`);
-      moveInto(target, destination);
+      moveInto(target, destination, seedFromLab && !dir);
       relocated = destination;
     }
     fs.renameSync(pending, target);

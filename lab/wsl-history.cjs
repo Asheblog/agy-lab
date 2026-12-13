@@ -11,12 +11,12 @@ const UNCHANGED = 2;
 // A distro that never shared its history has nothing to restore and needs no Python.
 const HISTORY_SCRIPT = `source=$1; mode=$2; shift 2; lab="$HOME/.agy-lab/gemini"
 if [ "$mode" = separate ]; then
+  needs_restore() { [ -L "$1" ] || [ -L "$1.lab-local" ] || [ -e "$1.lab-local" ]; }
   found=
-  for name in "$@" ../config/projects; do
-    entry="$lab/agy-lab/$name"
-    if [ -L "$entry" ] || [ -L "$entry.lab-local" ] || [ -e "$entry.lab-local" ]; then found=1; fi
+  for name do
+    if needs_restore "$lab/agy-lab/$name"; then found=1; break; fi
   done
-  [ -n "$found" ] || exit 0
+  [ -n "$found" ] || needs_restore "$lab/config/projects" || exit 0
 fi
 [ "$source" != missing ] || { echo "此安装包不含 WSL 支持，请使用桌面标准版或 Google 导入版。" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "发行版中没有 Python 3，请安装后重新打开工作区。" >&2; exit 2; }

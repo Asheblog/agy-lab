@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { isObject, parseMcpConfigBuffer } = require('./mcp-json.cjs');
+const { recoverMcpImport } = require('./mcp-import.cjs');
 
 const LIMIT = 1024 * 1024;
 const MODES = ['separate', 'shared'];
@@ -230,6 +231,14 @@ function errorDetail(error) {
 }
 
 function prepareMcpSync({ userData, originalGeminiDir, dialog, log = console }) {
+  try {
+    const backup = recoverMcpImport(userData);
+    if (backup) log.warn(`[agy-lab] preserved an interrupted MCP import at ${backup}`);
+  } catch (error) {
+    dialog.showErrorBox('无法恢复 Lab MCP 配置', errorDetail(error));
+    return undefined;
+  }
+
   let mode;
   try {
     mode = readMode(userData);

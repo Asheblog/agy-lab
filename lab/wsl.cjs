@@ -9,7 +9,9 @@ const LINK_SCRIPT = `lab="$HOME/.agy-lab/gemini"; orig="$HOME/.gemini"
 for rel in GEMINI.md skills config/skills; do
   src="$orig/$rel"; dst="$lab/$rel"
   if [ ! -e "$src" ]; then
-    if [ -e "$dst" ] && [ ! -L "$dst" ]; then mkdir -p "$(dirname "$src")" && mv "$dst" "$src" || continue
+    [ ! -L "$src" ] || continue
+    if [ -e "$dst" ] && [ ! -L "$dst" ]; then
+      mkdir -p "$(dirname "$src")" && mv -n "$dst" "$src" && [ ! -e "$dst" ] || continue
     elif [ "$rel" != GEMINI.md ]; then mkdir -p "$src" || continue
     else continue
     fi

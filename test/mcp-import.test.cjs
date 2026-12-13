@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { inspectMcpJson, importMcpJson, ensureMcpConfigDir } = require('../lab/mcp-import.cjs');
+const { prepareMcpSync } = require('../lab/mcp-sync.cjs');
 
 const wrap = mcpServers => JSON.stringify({ mcpServers });
 
@@ -74,6 +75,130 @@ test('same service names and preview summaries cannot commit different MCP comma
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {
     mcpServers: { sample: { command: 'tool', args: ['previewed'] } },
   });
+});
+
+test('merges an editor save made immediately before capturing the live config', t => {
+  const { file, profile, directory } = fixture(t);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(file, wrap({ existing: { command: 'fixture' } }));
+  const editor = wrap({ existing: { command: 'fixture' }, saved: { command: 'editor' } });
+  const imported = { command: 'import' };
+  const input = wrap({ imported });
+  const { contentId } = inspectMcpJson(input, profile);
+  const rename = fs.renameSync;
+  let edited = false;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === file && !edited) {
+      edited = true;
+      const editorFile = path.join(directory, 'editor.tmp');
+      fs.writeFileSync(editorFile, editor);
+      rename(editorFile, file);
+    }
+    return rename(from, to);
+  });
+
+  assert.deepEqual(importMcpJson(input, contentId, ['imported'], profile), { imported: ['imported'] });
+  assert.equal(edited, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), { mcpServers: { ...JSON.parse(editor).mcpServers, imported } });
+  assert.deepEqual(fs.readdirSync(directory), ['mcp_config.json']);
+});
+
+test('preserves both configurations when another editor publishes into the live path', t => {
+  const { file, profile, directory } = fixture(t);
+  fs.mkdirSync(directory, { recursive: true });
+  const previous = wrap({ existing: { command: 'fixture' } });
+  const editor = wrap({ saved: { command: 'editor' } });
+  fs.writeFileSync(file, previous);
+  const input = wrap({ imported: { command: 'import' } });
+  const { contentId } = inspectMcpJson(input, profile);
+  const link = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to === file && !fs.existsSync(file)) fs.writeFileSync(file, editor);
+    return link(from, to);
+  });
+
+  let recoveryPath;
+  assert.throws(() => importMcpJson(input, contentId, ['imported'], profile), error => {
+    const match = /本次导入取消。 另一份配置已保留在 (.+)$/.exec(error.message);
+    recoveryPath = match?.[1];
+    return Boolean(recoveryPath);
+  });
+  assert.equal(fs.readFileSync(file, 'utf8'), editor);
+  assert.equal(fs.readFileSync(recoveryPath, 'utf8'), previous);
+});
+
+test('preserves late in-place edits on the captured original', { skip: process.platform === 'win32' }, t => {
+  const { file, profile, directory } = fixture(t);
+  fs.mkdirSync(directory, { recursive: true });
+  const existing = { command: 'fixture' };
+  const imported = { command: 'import' };
+  const editor = wrap({ edited: { command: 'editor' } });
+  fs.writeFileSync(file, wrap({ existing }));
+  const input = wrap({ imported });
+  const { contentId } = inspectMcpJson(input, profile);
+  const editorFd = fs.openSync(file, 'r+');
+  t.after(() => fs.closeSync(editorFd));
+  const link = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to === file) {
+      fs.ftruncateSync(editorFd, 0);
+      fs.writeFileSync(editorFd, editor);
+    }
+  });
+
+  let recoveryPath;
+  assert.throws(() => importMcpJson(input, contentId, ['imported'], profile), error => {
+    const match = /已导入，但同时检测到其他修改。 另一份配置已保留在 (.+)$/.exec(error.message);
+    recoveryPath = match?.[1];
+    return Boolean(recoveryPath);
+  });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), { mcpServers: { existing, imported } });
+  assert.equal(fs.readFileSync(recoveryPath, 'utf8'), editor);
+});
+
+test('startup restores a captured MCP config left by an interrupted import', t => {
+  const { file, profile, directory, root } = fixture(t);
+  const staging = path.join(directory, '.agy-lab-mcp-import');
+  const previous = wrap({ existing: { command: 'fixture' } });
+  fs.mkdirSync(staging, { recursive: true });
+  fs.writeFileSync(path.join(staging, 'previous.json'), previous);
+  fs.writeFileSync(path.join(staging, 'next.json'), wrap({ imported: { command: 'import' } }));
+
+  assert.equal(prepareMcpSync({ userData: profile, originalGeminiDir: path.join(root, 'original') }).active, 'separate');
+  assert.equal(fs.readFileSync(file, 'utf8'), previous);
+  assert.deepEqual(fs.readdirSync(directory), ['mcp_config.json']);
+});
+
+test('startup stops before syncing when MCP import recovery fails', t => {
+  const { profile, directory, root } = fixture(t);
+  const staging = path.join(directory, '.agy-lab-mcp-import');
+  const original = path.join(root, 'original');
+  fs.mkdirSync(staging, { recursive: true });
+  fs.mkdirSync(original);
+  fs.mkdirSync(path.join(staging, 'previous.json'));
+  fs.writeFileSync(path.join(profile, 'mcp-sync.json'), JSON.stringify({ mode: 'shared' }));
+  const errors = [];
+  const dialog = { showErrorBox: (_title, message) => errors.push(message) };
+
+  assert.equal(prepareMcpSync({ userData: profile, originalGeminiDir: original, dialog }), undefined);
+  assert.match(errors[0], /导入备份不是普通文件/);
+  assert.equal(fs.statSync(path.join(staging, 'previous.json')).isDirectory(), true);
+  assert.equal(fs.existsSync(path.join(directory, 'mcp_config.json')), false);
+});
+
+test('an unsupported link operation leaves an existing MCP config in place', t => {
+  const { file, profile, directory } = fixture(t);
+  fs.mkdirSync(directory, { recursive: true });
+  const previous = wrap({ existing: { command: 'fixture' } });
+  fs.writeFileSync(file, previous);
+  const input = wrap({ imported: { command: 'import' } });
+  const { contentId } = inspectMcpJson(input, profile);
+  t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('hard links unavailable'), { code: 'ENOTSUP' }); });
+
+  assert.throws(() => importMcpJson(input, contentId, ['imported'], profile), /hard links unavailable/);
+  assert.equal(fs.readFileSync(file, 'utf8'), previous);
+  assert.deepEqual(fs.readdirSync(directory), ['mcp_config.json']);
 });
 
 test('imports cleanly when Lab has a 0-byte native config file and accepts JSONC input', t => {

@@ -6,6 +6,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { isObject: object, parseMcpConfig, parseMcpConfigBuffer, mergeMcpServers } = require('./mcp-json.cjs');
 
 const LIMIT = 1024 * 1024;
+const IMPORT_DIRECTORY = '.agy-lab-mcp-import';
 const FIELDS = new Set(['command', 'args', 'env', 'headers', 'url', 'serverUrl', 'httpUrl', 'type', 'transport', 'disabled', 'timeout', 'cwd']);
 const URL_FIELDS = ['url', 'serverUrl', 'httpUrl'];
 const PLACEHOLDER = /^\$\{[A-Za-z0-9_.:-]+\}$/;
@@ -110,35 +111,112 @@ function inspectMcpJson(text, profile) {
   return { servers, contentId: contentId(text) };
 }
 
+function importPaths(directory) {
+  const staging = path.join(directory, IMPORT_DIRECTORY);
+  return {
+    staging,
+    previous: path.join(staging, 'previous.json'),
+    next: path.join(staging, 'next.json'),
+    linkProbe: path.join(staging, 'link-probe'),
+  };
+}
+
+function clearImport({ staging, previous, next, linkProbe }) {
+  fs.rmSync(linkProbe, { force: true });
+  fs.rmSync(next, { force: true });
+  fs.rmSync(previous, { force: true });
+  fs.rmdirSync(staging);
+}
+
+function recoverMcpImport(profile) {
+  const paths = importPaths(path.join(profile, 'gemini', 'config'));
+  // Untouched profiles need no import recovery, including those with a custom directory layout.
+  if (!fs.lstatSync(paths.staging, { throwIfNoEntry: false })) return undefined;
+  const { file } = localMcpConfig(profile);
+  if (!localStat(paths.staging)?.isDirectory()) throw new Error('MCP 导入暂存位置不是目录。');
+  const previous = localStat(paths.previous);
+  if (previous) {
+    if (!previous.isFile()) throw new Error('MCP 导入备份不是普通文件。');
+    try {
+      fs.linkSync(paths.previous, file);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      // A different writer has supplied a new file. Retain both versions for recovery.
+      fs.rmSync(paths.next, { force: true });
+      const archive = `${paths.staging}.recovery-${randomUUID()}`;
+      fs.renameSync(paths.staging, archive);
+      return path.join(archive, 'previous.json');
+    }
+  }
+  clearImport(paths);
+  return undefined;
+}
+
+function writeImport(profile, additions) {
+  const config = localMcpConfig(profile);
+  const existing = readExisting(config);
+  const existingServers = existing.document.mcpServers ?? {};
+  if (Object.keys(additions).some(name => Object.hasOwn(existingServers, name))) {
+    throw new Error('Lab 已有同名 MCP 服务，不会覆盖。');
+  }
+  const output = mergeMcpServers(existing, additions);
+  if (Buffer.byteLength(output, 'utf8') > LIMIT) throw new Error('合并后的 MCP 配置超过 1 MB。');
+
+  const { directory, file } = config;
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const paths = importPaths(directory);
+  fs.mkdirSync(paths.staging, { mode: 0o700 });
+  let published = false;
+  let finished = false;
+
+  try {
+    fs.writeFileSync(paths.next, output, { flag: 'wx', mode: 0o600 });
+    // The native MCP editor and external editors can save while the import is being prepared.
+    const latest = localMcpConfig(profile);
+    if (Boolean(latest.stat) !== Boolean(config.stat) || readExisting(latest).text !== existing.text) return false;
+    if (latest.stat) {
+      // Check that a no-clobber publish and recovery are possible before moving the live file.
+      fs.linkSync(paths.next, paths.linkProbe);
+      fs.unlinkSync(paths.linkProbe);
+      try { fs.renameSync(file, paths.previous); }
+      catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+      if (readExisting({ file: paths.previous, stat: localStat(paths.previous) }).text !== existing.text) return false;
+    }
+    try { fs.linkSync(paths.next, file); }
+    catch (error) { if (error.code === 'EEXIST') return false; throw error; }
+    published = true;
+    // An editor holding the old file open can still write to the captured version.
+    finished = !latest.stat || readExisting({ file: paths.previous, stat: localStat(paths.previous) }).text === existing.text;
+    return finished;
+  } finally {
+    if (finished) clearImport(paths);
+    else {
+      const archive = recoverMcpImport(profile);
+      if (archive) {
+        const result = published ? '已导入，但同时检测到其他修改。' : 'MCP 配置已被其他程序更新，本次导入取消。';
+        throw new Error(`${result} 另一份配置已保留在 ${archive}`);
+      }
+    }
+  }
+}
+
 function importMcpJson(text, previewId, selected, profile) {
   const servers = parseDocument(text).mcpServers;
   if (previewId !== contentId(text)) throw new Error('MCP 配置已更改，请重新预览。');
   if (!Array.isArray(selected) || !selected.length || selected.some(name => typeof name !== 'string' || !safeName(name))) {
     throw new Error('请选择要导入的 MCP 服务。');
   }
-  const config = localMcpConfig(profile);
-  const existing = readExisting(config);
-  const existingServers = existing.document.mcpServers ?? {};
   const additions = Object.create(null);
   const imported = [...new Set(selected)];
   for (const name of imported) {
     if (!Object.hasOwn(servers, name)) throw new Error('所选 MCP 服务不在这份配置里。');
-    if (Object.hasOwn(existingServers, name)) throw new Error('Lab 已有同名 MCP 服务，不会覆盖。');
     validateCleanMcpServer(servers[name]);
     additions[name] = servers[name];
   }
-  const output = mergeMcpServers(existing, additions);
-  if (Buffer.byteLength(output, 'utf8') > LIMIT) throw new Error('合并后的 MCP 配置超过 1 MB。');
-  const { directory, file } = config;
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(temporary, output, { flag: 'wx', mode: 0o600 });
-    fs.renameSync(temporary, file);
-  } finally {
-    fs.rmSync(temporary, { force: true });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (writeImport(profile, additions)) return { imported };
   }
-  return { imported };
+  throw new Error('Lab MCP 配置正在被修改，请稍后重新导入。');
 }
 
-module.exports = { inspectMcpJson, importMcpJson, ensureMcpConfigDir };
+module.exports = { inspectMcpJson, importMcpJson, ensureMcpConfigDir, recoverMcpImport };
