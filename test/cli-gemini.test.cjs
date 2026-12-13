@@ -361,3 +361,26 @@ for (const desktop of [false, true]) {
     assert.equal(calls.length, 0);
   });
 }
+
+test('the local CLI never offers the loopback-only search tool to GPT; desktop key mode keeps its native provider', async t => {
+  for (const desktop of [false, true]) {
+    const { url, token, calls } = await fixture(t, { desktop });
+    const send = allowed => fetch(url + '/v1beta/models/agy-ext-12345678abcd:streamGenerateContent', {
+      method: 'POST', headers: { 'x-goog-api-key': token },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: 'fixture' }] }],
+        tools: [{ functionDeclarations: [{ name: 'search_web' }, { name: 'read_file' }] }],
+        ...(allowed ? { toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: allowed } } } : {}),
+      }),
+    });
+    const response = await send();
+    assert.equal(response.status, 200);
+    await response.text();
+    assert.deepEqual(calls[0].body.tools.map(tool => tool.function.name), desktop ? ['search_web', 'read_file'] : ['read_file']);
+    if (desktop) continue;
+    const required = await send(['search_web']);
+    assert.equal(required.status, 400);
+    assert.match((await required.json()).error.message, /agy-lab mode google/);
+    assert.equal(calls.length, 1);
+  }
+});

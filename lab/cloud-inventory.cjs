@@ -212,7 +212,7 @@ class Inventory {
     return { entry: this.entries.get(key), parsed };
   }
 
-  record({ method, url, model, status, jsonParsingSkipped, webSearchRecovery }) {
+  record({ method, url, model, status, jsonParsingSkipped }) {
     const { entry, parsed } = this.entry(method, url);
     entry.count += 1;
     for (const name of parsed.searchParams.keys()) {
@@ -220,7 +220,6 @@ class Inventory {
     }
     if (model) entry.models[model] = (entry.models[model] || 0) + 1;
     if (jsonParsingSkipped) entry.unparsedJsonRequests = (entry.unparsedJsonRequests ?? 0) + 1;
-    if (webSearchRecovery) entry.webSearchRecoveries = (entry.webSearchRecoveries ?? 0) + 1;
     entry.statuses[status] = (entry.statuses[status] || 0) + 1;
     // The first completed request makes this run immediately discoverable from another terminal.
     if (this.externalCallsBytes !== undefined && !this.hasRecordedRequest) {
@@ -310,6 +309,9 @@ class Inventory {
     entry.modelNamesInBody ??= {};
     const model = modelOf(document);
     if (model) entry.modelNamesInBody[model] = (entry.modelNamesInBody[model] || 0) + 1;
+    if (parsed.pathname === '/v1internal:generateContent' && document?.requestType === 'web_search') {
+      entry.nativeWebSearchCalls = (entry.nativeWebSearchCalls ?? 0) + 1;
+    }
     const target = SAMPLED[parsed.pathname];
     if (!target?.request) return;
     if (document === undefined) {

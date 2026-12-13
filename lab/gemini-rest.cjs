@@ -3,7 +3,7 @@
 const { timingSafeEqual } = require('node:crypto');
 const { readBody, MAX_REQUEST_BODY } = require('./http-body.cjs');
 const { geminiConversationId } = require('./gemini-session.cjs');
-const { SEARCH_REQUIRES_GOOGLE } = require('./native-web-search.cjs');
+const { LOCAL_SEARCH_HINT, prepareLocalTools } = require('./native-web-search.cjs');
 const { resolveVariant, variantsFor } = require('./native-models.cjs');
 const { CLI_SIGNATURE_PREFIX, PLACEHOLDER_SIGNATURE } = require('./native-signatures.cjs');
 
@@ -131,18 +131,16 @@ function createGeminiRestHandler({
       return;
     }
 
-    // This API key only authenticates the loopback client. Never use a saved
-    // Google login on its behalf. A signed-in agent can recover the tool call
-    // on its own Cloud Code turn, using that request's identity and project.
+    // Older clients may still send a search from a cached tool list. The
+    // loopback capability never grants access to a saved Google account.
     if (request.method === 'POST' && SEARCH_PATH.test(request.url)) {
       const generation = await readGeneration(request, response, maxRequestBody, desktop);
       if (!generation) return;
       const tools = generation.tools;
       if (Array.isArray(tools) && tools.length === 1 && isObject(tools[0]?.googleSearch)) {
         observed.url = '/agy-lab-local/web-search';
-        const hint = desktop ? 'WebSearch 需要当前会话使用 Google 账号。'
-          : '当前 CLI 处于 local 模式。请运行 agy-lab mode google 后重新启动会话，可继续选择 GPT。';
-        return reply(response, 400, SEARCH_REQUIRES_GOOGLE + ' ' + hint);
+        const hint = desktop ? 'WebSearch 需要当前会话使用 Google 账号。' : LOCAL_SEARCH_HINT;
+        return reply(response, 400, 'AGY_LAB_SEARCH_REQUIRES_GOOGLE ' + hint);
       }
     }
 
@@ -155,6 +153,10 @@ function createGeminiRestHandler({
     observed.model = model;
     const generation = await readGeneration(request, response, maxRequestBody, desktop);
     if (!generation) return;
+    if (!desktop) {
+      const unavailable = prepareLocalTools(generation);
+      if (unavailable) return reply(response, 400, unavailable);
+    }
     decodeSignatures(generation.contents, !desktop);
     const conversationId = geminiConversationId(generation.systemInstruction, appDataDir);
     const cacheSessionId = conversationId ?? (desktop ? desktopSessionId(generation.sessionId) : undefined);

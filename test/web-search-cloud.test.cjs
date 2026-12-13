@@ -9,7 +9,7 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { buffer } = require('node:stream/consumers');
 const { listCliInventories } = require('../lab/cli-inventories.cjs');
-const { startCliCloudProxy, startCliRuntime } = require('../lab/cli-runtime.cjs');
+const { startCliCloudProxy } = require('../lab/cli-runtime.cjs');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { desktopGemini } = require('../lab/desktop-gemini.cjs');
 const { SlotTable } = require('../lab/native-models.cjs');
@@ -83,10 +83,9 @@ async function startProxy(desktop, state, upstream, connections) {
   const route = createNativeRoute({ ...connections, slotTable, generate, signatures: new SignatureStore(),
     includeOrchestratorExec: true });
   const gemini = desktopGemini({ ...connections, route, slotTable, appDataDir: state });
-  const proxy = await startCloudProxy({
+  return startCloudProxy({
     upstream, inventoryFile: path.join(state, 'cloud-request-inventory.json'), external: { ...route, gemini },
   });
-  return { ...proxy, localKey: gemini.environment(proxy.url).AGY_LAB_GM_KEY };
 }
 
 async function fixture(t, desktop, searchResult, wireApi = 'chat') {
@@ -101,7 +100,7 @@ async function fixture(t, desktop, searchResult, wireApi = 'chat') {
     fs.rmSync(state, { recursive: true, force: true });
   });
   proxy = await startProxy(desktop, state, google.url, connections);
-  return { google, provider, state, proxy, connection, connections };
+  return { google, provider, state, proxy, connection };
 }
 
 async function callModel(url, contents) {
@@ -123,13 +122,13 @@ function googlePost(url, endpoint, body) {
   } });
 }
 
-for (const desktop of [true, false]) {
-  test(`${desktop ? 'Desktop' : 'CLI'} keeps the GPT model and forwards native Google WebSearch`, async t => {
+for (const [desktop, wire] of [[true, 'chat'], [true, 'responses'], [false, 'chat'], [false, 'responses']]) {
+  test(`${desktop ? 'Desktop' : 'CLI'} forwards a single host-initiated WebSearch with GPT (${wire})`, async t => {
     const searchResult = ` ${JSON.stringify({ response: { candidates: [{
       content: { role: 'model', parts: [{ text: SUMMARY }] }, finishReason: 'STOP',
       groundingMetadata: { groundingChunks: [{ web: SOURCE }] },
     }] } })} \n`;
-    const { google, provider, state, connection, proxy } = await fixture(t, desktop, searchResult);
+    const { google, provider, state, connection, proxy } = await fixture(t, desktop, searchResult, wire);
     const catalogueResponse = await googlePost(proxy.url, CATALOGUE, JSON.stringify({ project: PROJECT }));
     assert.equal(catalogueResponse.status, 200);
     const catalogue = await catalogueResponse.json();
@@ -140,8 +139,14 @@ for (const desktop of [true, false]) {
     const [part] = await callModel(proxy.url, [user]);
     assert.deepEqual(part.functionCall, { id: 'fixture-call', name: 'search_web', args: { query: QUERY } });
 
-    // The host executes the native tool after receiving the GPT function call.
-    const body = `  ${JSON.stringify({ model: SEARCH_MODEL, project: PROJECT, requestType: 'web_search', request: {
+    const firstPayload = JSON.parse(provider.calls[0].body);
+    assert.deepEqual(firstPayload.tools.map(tool => [tool.type, (tool.function ?? tool).name]),
+      [['function', 'search_web']]);
+    // Until AGY executes its tool (including any approval), Lab cannot start a search.
+    assert.deepEqual(google.calls.map(call => call.url), [CATALOGUE]);
+
+    // Replay the host's request with the model it picks from the original Google catalogue.
+    const body = `  ${JSON.stringify({ model: catalogue.webSearchModelIds[0], project: PROJECT, requestType: 'web_search', request: {
       contents: [{ role: 'user', parts: [{ text: part.functionCall.args.query }] }], tools: [{ googleSearch: {} }],
     } })}\n`;
     const response = await googlePost(proxy.url, SEARCH, body);
@@ -152,23 +157,27 @@ for (const desktop of [true, false]) {
     const [chunk] = candidate.groundingMetadata.groundingChunks;
     const output = `${candidate.content.parts[0].text}\n[${chunk.web.title}](${chunk.web.uri})`;
     const { id, name } = part.functionCall;
+    if (wire === 'responses') delete part.functionCall.id;
+    const resultId = wire === 'responses' ? undefined : id;
     const [answer] = await callModel(proxy.url, [user, { role: 'model', parts: [part] },
-      { role: 'model', parts: [{ functionResponse: { id, name, response: { output } } }] }]);
+      { role: 'model', parts: [{ functionResponse: { id: resultId, name, response: { output } } }] }]);
     assert.equal(answer.text, 'Finished using the sources');
     assert.deepEqual(google.calls.map(call => call.url), [CATALOGUE, SEARCH]);
     assert.equal(google.calls[1].headers.authorization, GOOGLE_AUTH);
     assert.deepEqual(google.calls[1].body, Buffer.from(body));
     assert.equal(google.calls[1].headers['x-goog-api-key'], undefined);
-    assert.deepEqual(provider.calls.map(call => call.url), ['/v1/chat/completions', '/v1/chat/completions']);
+    const endpoint = wire === 'responses' ? '/v1/responses' : '/v1/chat/completions';
+    assert.deepEqual(provider.calls.map(call => call.url), [endpoint, endpoint]);
     for (const call of provider.calls) {
       assert.equal(call.headers.authorization, `Bearer ${PROVIDER_KEY}`);
       assert.equal(JSON.parse(call.body).model, connection.model);
       assert.equal(call.body.includes(PROJECT), false);
       assert.equal(call.body.includes(GOOGLE_AUTH), false);
     }
-    assert.deepEqual(JSON.parse(provider.calls[1].body).messages.at(-1), {
-      role: 'tool', tool_call_id: id, content: JSON.stringify({ output }),
-    });
+    const payload = JSON.parse(provider.calls[1].body);
+    const result = (payload.messages ?? payload.input).at(-1);
+    assert.equal(result.tool_call_id ?? result.call_id, id);
+    assert.equal(result.content ?? result.output, JSON.stringify({ output }));
 
     await proxy.close();
     const inventoryDir = desktop ? state : listCliInventories(state)[0].directory;
@@ -176,7 +185,7 @@ for (const desktop of [true, false]) {
     const details = fs.readFileSync(path.join(inventoryDir, 'external-calls.jsonl'), 'utf8');
     const rows = Object.fromEntries(JSON.parse(inventory).requests.map(row => [row.path, row]));
     assert.deepEqual(rows[SEARCH].statuses, { 200: 1 });
-    assert.equal(rows[SEARCH].webSearchRecoveries, undefined);
+    assert.equal(rows[SEARCH].nativeWebSearchCalls, 1);
     assert.deepEqual(rows['/agy-lab-external' + CHAT].statuses, { 200: 2 });
     for (const value of [GOOGLE_AUTH, PROVIDER_KEY, PROJECT, QUERY, SUMMARY, SOURCE.uri]) {
       assert.equal((inventory + details).includes(value), false);
@@ -186,75 +195,15 @@ for (const desktop of [true, false]) {
 
 const ROUTE_ERROR = 'Encountered error in tool execution: GenerateContent failed: Error 404, Message: Unknown CLI model or request, Status: , Details: []';
 
-// The host hands the tool result back to the signed-in agent. The CLI
-// loopback service belongs to a separate runtime, never to the Google proxy.
-async function localMiss({ proxy, connections, state }, query) {
-  const local = proxy.localKey ? undefined : await startCliRuntime(connections, path.join(state, 'local'));
-  try {
-    const base = local ? 'http://127.0.0.1:' + local.port : proxy.url;
-    const response = await fetch(base + '/v1beta/models/gemini-3.1-flash-lite:generateContent', {
-      method: 'POST', headers: { 'x-goog-api-key': local?.key ?? proxy.localKey },
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: query }] }], tools: [{ googleSearch: {} }] }),
-    });
-    const { error } = await response.json();
-    assert.equal(error.code, 400);
-    return `Encountered error in tool execution: GenerateContent failed: Error ${error.code}, Message: ${error.message}, Status: , Details: []`;
-  } finally {
-    await local?.close();
-  }
-}
-
-for (const [desktop, legacy] of [[true, false], [false, false], [true, true], [false, true]]) {
-  test(`${desktop ? 'Desktop' : 'CLI'} recovers a failed search once for the signed-in GPT turn (${legacy ? 'legacy 404' : 'local endpoint'})`, async t => {
-    const searchResult = JSON.stringify({ traceId: 'private-trace', response: { candidates: [{
-      content: { role: 'model', parts: [{ thought: true, text: 'private-thought' }, { text: SUMMARY }] },
-      finishReason: 'STOP', groundingMetadata: { groundingChunks: [{ web: SOURCE }] },
-    }] } });
-    const setup = await fixture(t, desktop, searchResult, legacy ? 'chat' : 'responses');
-    const { google, provider, connection, proxy } = setup;
-    const prompt = { role: 'user', parts: [{ text: 'Private GPT conversation' }] };
-    const [call] = await callModel(proxy.url, [prompt]);
-    const { id, name } = call.functionCall;
-    const error = legacy ? ROUTE_ERROR : await localMiss(setup, call.functionCall.args.query);
-    const failure = { role: 'model', parts: [{ functionResponse: { id, name, response: { error } } }] };
-    if (!legacy) {
-      delete call.functionCall.id;
-      delete failure.parts[0].functionResponse.id;
-    }
-    const contents = [prompt, { role: 'model', parts: [call] }, failure];
-    const [answer] = await callModel(proxy.url, contents);
-    assert.equal(answer.text, 'Finished using the sources');
-    assert.match(provider.calls[1].body.toString(), /Fixture search summary/);
-    await callModel(proxy.url, [...contents, { role: 'model', parts: [answer] }, prompt]);
-    assert.deepEqual(google.calls.map(call => call.url), [CATALOGUE, SEARCH]);
-    assert.deepEqual(JSON.parse(google.calls[0].body), { project: PROJECT });
-    const body = JSON.parse(google.calls[1].body);
-    assert.equal(body.project, PROJECT);
-    assert.equal(body.model, SEARCH_MODEL);
-    assert.equal(body.requestType, 'web_search');
-    assert.deepEqual(body.request.contents, [{ role: 'user', parts: [{ text: QUERY }] }]);
-    assert.deepEqual(body.request.tools, [{ googleSearch: {} }]);
-    for (const call of google.calls) {
-      assert.equal(call.headers.authorization, GOOGLE_AUTH);
-      assert.equal(call.body.includes('Private GPT conversation'), false);
-      assert.equal(call.body.includes(PROVIDER_KEY), false);
-    }
-    for (const call of provider.calls.slice(1)) {
-      assert.equal(call.headers.authorization, 'Bearer ' + PROVIDER_KEY);
-      const { model, messages, input } = JSON.parse(call.body);
-      assert.equal(model, connection.model);
-      const tool = messages?.find(m => m.role === 'tool') ?? input.find(m => m.type === 'function_call_output');
-      assert.equal(tool.tool_call_id ?? tool.call_id, id);
-      assert.ok((tool.content ?? tool.output).includes(SOURCE.uri));
-      assert.doesNotMatch(call.body.toString(), /private-trace|private-thought|fixture-google-token|Unknown CLI/);
-    }
-    assert.equal(failure.parts[0].functionResponse.response.error, error);
-    await proxy.close();
-    const inventoryDir = desktop ? setup.state : listCliInventories(setup.state)[0].directory;
-    const inventory = fs.readFileSync(path.join(inventoryDir, 'cloud-request-inventory.json'), 'utf8');
-    assert.equal(JSON.parse(inventory).requests.find(row => row.path === SEARCH).webSearchRecoveries, 1);
-    for (const secret of [GOOGLE_AUTH, PROVIDER_KEY, PROJECT, QUERY, SUMMARY, SOURCE.uri]) {
-      assert.equal(inventory.includes(secret), false);
-    }
+for (const desktop of [true, false]) {
+  test(`${desktop ? 'Desktop' : 'CLI'} never reissues a search when history contains a routing error`, async t => {
+    const { google, provider, proxy } = await fixture(t, desktop, '{}');
+    const user = { role: 'user', parts: [{ text: 'Use the search tool' }] };
+    const [part] = await callModel(proxy.url, [user]);
+    const { id, name } = part.functionCall;
+    const result = { functionResponse: { id, name, response: { error: ROUTE_ERROR } } };
+    await callModel(proxy.url, [user, { role: 'model', parts: [part] }, { role: 'model', parts: [result] }]);
+    assert.equal(google.calls.length, 0);
+    assert.equal(JSON.parse(provider.calls[1].body).messages.at(-1).content, JSON.stringify(result.functionResponse.response));
   });
 }

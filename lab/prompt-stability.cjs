@@ -4,6 +4,7 @@
 // tools can be called on each step. Instruction changes belong to the individual conversation.
 const fs = require('node:fs');
 const { isDeepStrictEqual } = require('node:util');
+const { SEARCH_TOOL } = require('./native-web-search.cjs');
 const { contentHashes, commonPrefixLength, prepareInstructions } = require('./prompt-history.cjs');
 
 const TOOL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -134,6 +135,9 @@ class PromptStability {
         tools = isCheckpoint ? session.lastTools
           : this.updateSessionTools(connectionId, session, offered, sessionOnly, freezeDescription);
         unavailable = describeUnavailable ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
+        // A cached tool table must not advertise a different client's search.
+        // Keep the unavailable list above so stale calls are still screened.
+        if (!allowed.has(SEARCH_TOOL)) tools = tools.filter(tool => tool.name !== SEARCH_TOOL);
         return unavailable;
       },
     });
