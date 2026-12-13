@@ -85,13 +85,14 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
       await current.signIn(options);
       const subject = current.getSubject();
       const added = await withIndex(() => {
+        options?.signal?.throwIfAborted();
         const index = readIndex();
         if (index.ids.some(existing => ifReadable(() => auth(existing).getSubject()) === subject)) return false;
         index.ids.push(id);
         if (index.active === null) index.active = id;
         writeIndex(index);
         return true;
-      });
+      }, options?.signal);
       if (!added) {
         await current.signOut();
         throw new Error('该 ChatGPT 账号已添加。请先在浏览器里切换到另一个 ChatGPT 账号，再添加。');
