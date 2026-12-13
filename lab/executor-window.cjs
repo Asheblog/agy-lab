@@ -140,12 +140,14 @@ function project(items, { ranges, excerpts }) {
   return result;
 }
 
-function fit(items, tools, limit, previous, updates) {
+function fit(items, toolTokens, limit, previous, updates) {
   let window = previous?.window;
   let input = window ? project(items, window) : items;
-  const toolTokens = estimate(tools);
+  // A per-turn restriction can grow without changing any historical item.
+  // Keep the measured prefix and charge extra space for a larger policy.
+  const extraTools = previous ? Math.max(0, toolTokens - previous.toolTokens) : 0;
   let tokens = previous?.reported
-    ? previous.reported + total(items.slice(previous.length))
+    ? previous.reported + extraTools + total(items.slice(previous.length))
     : toolTokens + total(input);
   if (tokens > limit) {
     // If the provider counted more than our local estimate, shrink conservatively
@@ -177,15 +179,17 @@ class ExecutorWindows {
         const field = payload.input ? 'input' : 'messages';
         const items = payload[field];
         if (!items.length) return payload;
-        const tools = [payload.tools, payload.tool_choice];
+        // Keep the window tied to tool definitions and input, not to this
+        // turn's choice of which tools can be called. Forward the choice as is.
+        const toolTokens = estimate([payload.tools, payload.tool_choice]);
         const previous = key && this.sessions.get(key);
         const matches = previous && items.length >= previous.length &&
-          digest(tools, items.slice(0, previous.length)) === previous.hash;
-        const { input, tokens, window } = fit(items, tools, limit, matches ? previous : undefined, updates);
+          digest(payload.tools, items.slice(0, previous.length)) === previous.hash;
+        const { input, tokens, window } = fit(items, toolTokens, limit, matches ? previous : undefined, updates);
         result.executorWindow = { limit, estimatedTokens: tokens, originalItems: items.length,
           sentItems: input.length, shortened: Boolean(window) };
         if (key) {
-          current = { hash: digest(tools, items), length: items.length, window };
+          current = { hash: digest(payload.tools, items), length: items.length, toolTokens, window };
           this.sessions.delete(key);
           this.sessions.set(key, current);
           if (this.sessions.size > MAX_WINDOWS) this.sessions.delete(this.sessions.keys().next().value);

@@ -163,3 +163,33 @@ test('a short execution request does not affect the planner tool prefix or subsc
   assert.notEqual(sent[0].session, sent[1].session);
   assert.deepEqual(sent[1].body.tools.map(tool => tool.name), ['edit']);
 });
+
+test('a tool choice change keeps the previous executor prefix and the current tool policy', () => {
+  for (const field of ['input', 'messages']) {
+    const windows = new ExecutorWindows();
+    const items = [system, goal, ...history];
+    const tools = [{ name: 'read_file' }, { name: 'enter_plan_mode' }];
+    const first = bind(windows).apply({ [field]: items, tools, tool_choice: 'required' });
+    assert.ok(first[field].length < items.length);
+    const next = bind(windows).apply({ [field]: [...items, latest], tools });
+    assert.equal(next.tool_choice, undefined);
+    assert.deepEqual(next[field], [...first[field], latest]);
+    const restricted = { type: 'allowed_tools', mode: 'auto', tools: [{ type: 'function', name: 'read_file' }] };
+    const last = bind(windows).apply({ [field]: [...items, latest], tools, tool_choice: restricted });
+    assert.deepEqual(last[field], next[field]);
+    assert.equal(last.tool_choice, restricted);
+  }
+});
+
+test('a larger current tool choice still consumes window budget after a usage report', () => {
+  const windows = new ExecutorWindows();
+  const first = bind(windows);
+  const original = { input: [system, goal, ...history.slice(0, 9), latest] };
+  first.apply(original);
+  first.report({ promptTokenCount: 7950 });
+  const tool_choice = { type: 'allowed_tools', tools: Array.from({ length: 25 }, (_, n) => ({ name: 'action_' + n })) };
+  const changed = bind(windows).apply({ ...original, tool_choice });
+  assert.ok(changed.input.length < original.input.length);
+  assert.equal(changed.tool_choice, tool_choice);
+  assert.deepEqual(changed.input.at(-1), latest);
+});
