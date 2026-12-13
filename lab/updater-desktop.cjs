@@ -32,7 +32,6 @@ const {
 } = require('./updater-watch.cjs');
 const { resolveProxyForUrl } = require('./proxy-transport.cjs');
 const {
-  cleanupStaleStaging,
   consumeSwapResult,
   createElectronFetch,
   launchSwapHelper,
@@ -245,6 +244,9 @@ function createDesktopUpdater(deps) {
     emitState({ type: UpdateState.Idle });
     if (evaluation.status === 'source-unsupported') {
       await dialogs.showSourceUnsupported(evaluation);
+    } else if (evaluation.status === 'source-downgrade') {
+      if (dialogs.showSourceDowngrade) await dialogs.showSourceDowngrade(evaluation);
+      else await dialogs.showManualRequired(evaluation.release, `本机原版 Antigravity ${evaluation.localAntigravityVersion} 低于已安装的 ${evaluation.currentAg}。`);
     } else if (evaluation.status === 'source-arch-mismatch') {
       if (dialogs.showSourceArchMismatch) await dialogs.showSourceArchMismatch(evaluation);
       else await dialogs.showManualRequired(evaluation.release, `本机原版 Antigravity 为 ${evaluation.sourceArch}，与当前 Antigravity Lab（${evaluation.currentArch}）架构不一致。`);
@@ -319,9 +321,12 @@ function createDesktopUpdater(deps) {
         return latestEvaluation;
       }
 
-      emitState({ type: UpdateState.Idle });
-      if (!isManual || headlessMode) return latestEvaluation;
+      if (!isManual || headlessMode) {
+        emitState({ type: UpdateState.Idle });
+        return latestEvaluation;
+      }
       if (evaluation.status === 'up-to-date') {
+        emitState({ type: UpdateState.Idle });
         if (evaluation.officialUpdateAvailable && localSource?.path) {
           const choice = await dialogs.promptOfficialUpgrade(evaluation, { canLaunchOfficial });
           if (choice === 'launch-official') await startOfficialUpgradeFlow(evaluation);
@@ -329,6 +334,7 @@ function createDesktopUpdater(deps) {
           await dialogs.showUpToDate(evaluation.buildInfo);
         }
       } else if (evaluation.status === 'source-missing') {
+        emitState({ type: UpdateState.Idle });
         if (await dialogs.promptSourceMissing(release)) {
           const picked = await dialogs.pickOfficialSource(platform);
           if (picked) {
@@ -342,13 +348,8 @@ function createDesktopUpdater(deps) {
             }
           }
         }
-      } else if (evaluation.status === 'source-unsupported') {
-        await dialogs.showSourceUnsupported(evaluation);
-      } else if (evaluation.status === 'source-arch-mismatch') {
-        if (dialogs.showSourceArchMismatch) await dialogs.showSourceArchMismatch(evaluation);
-        else await dialogs.showManualRequired(evaluation.release, `本机原版 Antigravity 为 ${evaluation.sourceArch}，与当前 Antigravity Lab（${evaluation.currentArch}）架构不一致。`);
-      } else if (evaluation.status === 'manual-required' || evaluation.status === 'asset-missing') {
-        await dialogs.showManualRequired(release);
+      } else {
+        await reportUnavailableEvaluation(evaluation);
       }
       return latestEvaluation;
     } catch (error) {
@@ -503,6 +504,8 @@ function createDesktopUpdater(deps) {
         relaunchPath: planInput.relaunchPath,
         fromVersion: planInput.fromVersion,
         toVersion: planInput.toVersion,
+        pythonCmd: planInput.pythonCmd,
+        helperPath,
         platform,
       });
       try { prepareQuit(); } catch { /* ignore */ }
@@ -544,13 +547,13 @@ function createDesktopUpdater(deps) {
     stopPeriodicChecks();
     officialWatcher.stop();
     pendingOfficialUpgrade = null;
+    if (readyBuild && !installingUpdate) removeIfExists(readyBuild.stagingRoot);
   }
 
   function reportPreviousSwapResult() {
     const userData = getUserData();
     const target = targetDetector({ platform, appPath: getAppPath(), execPath: getExecPath() });
-    if (target && !target.translocated) cleanupStaleStaging(path.dirname(target.path));
-    const previous = consumeSwapResult(userData);
+    const previous = consumeSwapResult(userData, target?.translocated ? null : target?.path, platform);
     if (previous && previous.status !== 'succeeded' && !headlessMode) {
       void dialogs.showPreviousSwapFailure(previous);
     }

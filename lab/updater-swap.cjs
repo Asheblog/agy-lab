@@ -11,13 +11,35 @@ const RESULT_FILE = 'last-result.json';
 const PLAN_FILE = 'swap-plan.json';
 const HELPER_FILE = 'swap_helper.py';
 const LOG_FILE = 'swap.log';
+const PROGRESS_FILE = 'swap-progress.json';
 
 function updaterDir(userData) {
   return path.join(userData, 'updater');
 }
 
+function recoveryScriptPath(dir, platform) {
+  const extension = platform === 'win32' ? 'cmd' : platform === 'darwin' ? 'command' : 'sh';
+  return path.join(dir, `recover-update.${extension}`);
+}
+
+function writeRecoveryScript(dir, platform, pythonCmd, helperPath, planPath) {
+  const command = [pythonCmd.command, ...pythonCmd.args, helperPath, '--plan', planPath, '--recover'];
+  const script = platform === 'win32'
+    ? ['@echo off', 'setlocal DisableDelayedExpansion', 'chcp 65001 >nul',
+      command.map(arg => `"${arg.replaceAll('%', '%%')}"`).join(' '), ''].join('\r\n')
+    : `#!/bin/sh\nexec ${command.map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ')}\n`;
+  fs.writeFileSync(recoveryScriptPath(dir, platform), script, { mode: 0o700 });
+}
+
+function assertSwapNotPending(dir, platform) {
+  if (fs.existsSync(path.join(dir, PROGRESS_FILE))) {
+    throw new Error(`上一次更新尚未完成。请先运行 ${recoveryScriptPath(dir, platform)} 恢复。`);
+  }
+}
+
 function stageSwapHelper(userData, helperSource = path.join(__dirname, 'updater-swap.py')) {
   const dir = updaterDir(userData);
+  assertSwapNotPending(dir, process.platform);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const dest = path.join(dir, HELPER_FILE);
   fs.writeFileSync(dest, fs.readFileSync(helperSource), { mode: 0o700 });
@@ -55,9 +77,12 @@ function prepareSwapPlan({
   platform = process.platform,
   pids = collectWatchPids(platform),
   relaunchOnFailure = true,
+  pythonCmd,
+  helperPath,
 }) {
   const dir = updaterDir(userData);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  assertSwapNotPending(dir, platform);
   const stamp = `${Date.now()}-${process.pid}`;
   const backupName = `.agy-lab-backup-${String(fromVersion || 'prev').replace(/[^a-zA-Z0-9._-]/g, '_')}-${stamp}`;
   const backup = path.join(path.dirname(targetPath), backupName);
@@ -77,6 +102,7 @@ function prepareSwapPlan({
   };
   const planPath = path.join(dir, PLAN_FILE);
   fs.writeFileSync(planPath, JSON.stringify(plan, null, 2) + '\n', { mode: 0o600 });
+  if (pythonCmd && helperPath) writeRecoveryScript(dir, platform, pythonCmd, helperPath, planPath);
   return { planPath, plan, logPath: path.join(dir, LOG_FILE) };
 }
 
@@ -128,34 +154,53 @@ function removeIfExists(targetPath) {
   } catch { /* ignore */ }
 }
 
-function cleanupStaleStaging(parentDir) {
-  if (!parentDir) return;
+function cleanupCompletedSwap(result, targetPath) {
   try {
-    for (const entry of rawFs.readdirSync(parentDir)) {
-      if (entry.startsWith('.agy-lab-staging-')) {
-        removeIfExists(path.join(parentDir, entry));
-      }
+    if (!targetPath || typeof result.target !== 'string') return;
+    const target = rawFs.realpathSync(targetPath);
+    if (target !== result.target) return;
+    const parent = path.dirname(target);
+    const sibling = (file, prefix) => typeof file === 'string' && file !== target &&
+      path.dirname(file) === parent && path.basename(file).startsWith(prefix) &&
+      rawFs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory();
+    const matches = (file, identity) => {
+      if (!identity) return true; // Results written by previous app versions have no directory identity.
+      const info = rawFs.lstatSync(file, { bigint: true });
+      return info.dev.toString() === identity[0] && info.ino.toString() === identity[1];
+    };
+    if (!matches(target, result.installedIdentity)) return;
+    if (sibling(result.backup, '.agy-lab-backup-') && matches(result.backup, result.backupIdentity)) {
+      removeIfExists(result.backup);
+    }
+    if (sibling(result.stagingRoot, '.agy-lab-staging-')) {
+      rawFs.rmdirSync(result.stagingRoot);
     }
   } catch { /* ignore */ }
 }
 
-function consumeSwapResult(userData) {
+function consumeSwapResult(userData, targetPath, platform = process.platform) {
   const dir = updaterDir(userData);
   const file = path.join(dir, RESULT_FILE);
-  if (!fs.existsSync(file)) return null;
+  const recoveryPath = fs.existsSync(path.join(dir, PROGRESS_FILE)) ? recoveryScriptPath(dir, platform) : null;
+  const logPath = path.join(dir, LOG_FILE);
+  // A result can be durable before the helper removes its journal. Recovery
+  // still needs both directory identities until the journal is retired.
+  const pending = recoveryPath ? { status: 'interrupted', recoveryPath, logPath } : null;
+  if (!fs.existsSync(file)) return pending;
   let result = null;
   try {
     result = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
     result = null;
   }
+  if (pending) {
+    if (result?.status === 'failed') pending.error = result.error;
+    return pending;
+  }
   try { fs.unlinkSync(file); } catch { /* ignore */ }
   if (!result || typeof result !== 'object') return null;
-  if (result.status === 'succeeded') {
-    removeIfExists(result.backup);
-    removeIfExists(result.stagingRoot);
-  }
-  return { ...result, logPath: path.join(dir, LOG_FILE) };
+  if (result.status === 'succeeded') cleanupCompletedSwap(result, targetPath);
+  return { ...result, logPath, recoveryPath };
 }
 
 function wrapGoogleOAuthForBuild(labDir, tempDir) {
@@ -400,7 +445,6 @@ module.exports = {
   LOG_FILE,
   PLAN_FILE,
   RESULT_FILE,
-  cleanupStaleStaging,
   collectWatchPids,
   consumeSwapResult,
   createElectronFetch,

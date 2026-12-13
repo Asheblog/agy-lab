@@ -520,11 +520,13 @@ function evaluateDesktopUpdate({
   const sourceArch = localSource?.arch || null;
   const sourceArchMismatch = Boolean(sourceArch && buildInfo?.arch && sourceArch !== buildInfo.arch);
   const sourceNewer = Boolean(sourceVersion && currentAg && compareVersions(sourceVersion, currentAg) > 0);
+  const sourceDowngrade = Boolean(sourceVersion && currentAg && compareVersions(sourceVersion, currentAg) < 0);
   const platformKey = `${buildInfo.platform}-${buildInfo.arch}`;
   const supported = release.supportedAntigravity?.[platformKey];
   const latestSupportedAg = highestVersion(supported);
   const officialUpdateAvailable = Boolean(
-    !labOlder && sourceVersion && latestSupportedAg && compareVersions(latestSupportedAg, sourceVersion) > 0,
+    !labOlder && sourceVersion && latestSupportedAg && compareVersions(latestSupportedAg, sourceVersion) > 0 &&
+    (!currentAg || compareVersions(latestSupportedAg, currentAg) >= 0),
   );
   const latestAgZhIncompatible = Boolean(
     officialUpdateAvailable && buildInfo.zh && Array.isArray(release.zhCompatible) &&
@@ -572,10 +574,10 @@ function evaluateDesktopUpdate({
       release,
     };
   }
-  const sourceSupported = !Array.isArray(supported) || !sourceVersion || supported.includes(sourceVersion);
+  const sourceSupported = !sourceDowngrade && (!Array.isArray(supported) || !sourceVersion || supported.includes(sourceVersion));
   if (!sourceSupported && !officialUpdateAvailable) {
     return {
-      status: 'source-unsupported',
+      status: sourceDowngrade ? 'source-downgrade' : 'source-unsupported',
       currentLab,
       currentAg,
       localAntigravityVersion: sourceVersion,
@@ -627,6 +629,7 @@ function evaluateDesktopUpdate({
     latestSupportedAg,
     officialUpdateAvailable,
     sourceSupported,
+    sourceDowngrade,
     canUpdateLabOnly,
     asset,
     zhIncompatible,

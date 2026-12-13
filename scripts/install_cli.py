@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -186,7 +187,54 @@ def require_non_downgrade(version, installed_version):
                            "请为 --source 指定同版本或更新的受支持版本；如需降级，请手动重装。")
 
 
-def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portable=False, installed_version=None):
+@contextmanager
+def lock_installation(cli_dir):
+    # Keep the lock outside the destination so even the first install can check for an empty directory.
+    cli_dir.parent.mkdir(parents=True, exist_ok=True)
+    lock = cli_dir.with_name(f".{cli_dir.name}.agy-cli-install.lock")
+    descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(descriptor, "r+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        yield
+    # Closing the descriptor releases the lock. Keep the file so all callers lock the same inode.
+
+
+def update_install_options(cli_dir, bin_dir):
+    marker = cli_dir / "install.json"
+    if not marker.is_file():
+        raise RuntimeError(f"找不到已安装的 agy-lab 记录：{marker}")
+    existing = json.loads(marker.read_text(encoding="utf-8"))
+    if existing.get("product") != PRODUCT:
+        raise RuntimeError(f"无法更新未知目录：{cli_dir}")
+    installed_version = existing.get("version")
+    if not isinstance(installed_version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", installed_version):
+        raise RuntimeError(f"无法确认已安装的 agy 版本：{marker}")
+
+    expected_lab = os.environ.get("AGY_LAB_CLI_UPDATE_FROM_VERSION")
+    if expected_lab is not None and expected_lab != (existing.get("labVersion") or ""):
+        raise RuntimeError("下载更新期间已安装的 AGY Lab CLI 版本发生变化。请重新运行 agy-lab update。")
+    portable = bool(existing.get("portable")) and bin_dir is None
+    saved_bin = existing.get("binDir")
+    target_bin = (bin_dir or (Path(saved_bin) if isinstance(saved_bin, str) and saved_bin else default_bin_dir()))
+    return installed_version, portable, target_bin.expanduser().resolve()
+
+
+def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portable=False, installed_version=None,
+            update=False):
+    cli_dir = cli_dir.resolve()
+    source = source.resolve()
+    with lock_installation(cli_dir):
+        if update:
+            installed_version, portable, bin_dir = update_install_options(cli_dir, bin_dir)
+        return install_locked(source, cli_dir, bin_dir, node, launcher_source, portable, installed_version)
+
+
+def install_locked(source, cli_dir, bin_dir, node, launcher_source, portable, installed_version):
     foreign_match = identify_foreign_cli(source, SUPPORTED_CLI_VERSIONS)
     foreign = foreign_match is not None
     target, version = foreign_match if foreign else (None, None)
@@ -201,6 +249,8 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
     if portable and installed_version is None and cli_dir.exists() and any(cli_dir.iterdir()):
         raise RuntimeError(f"构建目录必须为空：{cli_dir}")
     existing = check_existing(cli_dir, entry, source, windows)
+    if installed_version is not None:
+        installed_version = existing.get("version") or installed_version
     check_node(node)
     # For a foreign target the exact official executable digest identifies the version.
     if not foreign:
@@ -235,8 +285,8 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
             raise RuntimeError("安装期间 CLI 原件架构已变化，请重新安装。")
         if target:
             patch_cli(staged_executable, version, target)
-            if not foreign:
-                check_cli(staged_executable, expected_version=version)
+        if not foreign:
+            check_cli(staged_executable, expected_version=version)
         staged_modules = staging / "modules"
         staged_modules.mkdir()
         module_targets = []
@@ -333,22 +383,7 @@ def main():
             raise RuntimeError("--output 与 --bin-dir 不能同时指定。")
         if args.update_dir:
             directory = args.update_dir.expanduser().resolve()
-            marker = directory / "install.json"
-            if not marker.is_file():
-                raise RuntimeError(f"找不到已安装的 agy-lab 记录：{marker}")
-            existing = json.loads(marker.read_text(encoding="utf-8"))
-            if existing.get("product") != PRODUCT:
-                raise RuntimeError(f"无法更新未知目录：{directory}")
-            installed_version = existing.get("version")
-            if not isinstance(installed_version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", installed_version):
-                raise RuntimeError(f"无法确认已安装的 agy 版本：{marker}")
-            portable_update = bool(existing.get("portable")) and not args.bin_dir
-            saved_bin = existing.get("binDir")
-            target_bin = (
-                args.bin_dir or (Path(saved_bin) if isinstance(saved_bin, str) and saved_bin else default_bin_dir())
-            ).expanduser().resolve()
-            entry = install(source, directory, target_bin, node,
-                            portable=portable_update, installed_version=installed_version)
+            entry = install(source, directory, args.bin_dir, node, update=True)
         else:
             directory = (args.output or default_install_dir()).expanduser().resolve()
             entry = install(source, directory, (args.bin_dir or default_bin_dir()).expanduser().resolve(),

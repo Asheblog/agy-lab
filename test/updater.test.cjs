@@ -953,12 +953,14 @@ test('consumeSwapResult deletes old backup after success and reports rollback fa
   const dir = makeTempDir(t);
   const userData = path.join(dir, 'userData');
   const backup = path.join(dir, '.agy-lab-backup-0.9.6');
+  const target = path.join(fs.realpathSync(dir), 'Antigravity Lab');
+  fs.mkdirSync(target);
   fs.mkdirSync(backup, { recursive: true });
   fs.mkdirSync(swapMod.updaterDir(userData), { recursive: true });
   fs.writeFileSync(path.join(swapMod.updaterDir(userData), swapMod.RESULT_FILE), JSON.stringify({
-    status: 'succeeded', backup, fromVersion: '0.9.6', toVersion: '0.10.0',
+    status: 'succeeded', backup: fs.realpathSync(backup), target, fromVersion: '0.9.6', toVersion: '0.10.0',
   }));
-  const ok = swapMod.consumeSwapResult(userData);
+  const ok = swapMod.consumeSwapResult(userData, target);
   assert.equal(ok.status, 'succeeded');
   assert.equal(fs.existsSync(backup), false);
   assert.equal(swapMod.consumeSwapResult(userData), null);
@@ -969,6 +971,36 @@ test('consumeSwapResult deletes old backup after success and reports rollback fa
   const failed = swapMod.consumeSwapResult(userData);
   assert.equal(failed.status, 'rolled_back');
   assert.equal(failed.rolledBack, true);
+});
+
+test('the standalone recovery command restores an interrupted installation', { skip: process.platform === 'win32' }, t => {
+  const dir = fs.realpathSync(makeTempDir(t, "agy updater's data "));
+  const userData = path.join(dir, 'userData');
+  const target = path.join(dir, 'Antigravity Lab');
+  const stagingRoot = path.join(dir, '.agy-lab-staging-test');
+  const staged = path.join(stagingRoot, 'Antigravity Lab');
+  fs.mkdirSync(target);
+  fs.mkdirSync(staged, { recursive: true });
+  fs.writeFileSync(path.join(target, 'version'), 'original');
+  const helperPath = swapMod.stageSwapHelper(userData);
+  const { plan } = swapMod.prepareSwapPlan({
+    userData, targetPath: target, stagedPath: staged, stagingRoot, pids: [], platform: 'linux',
+    helperPath, pythonCmd: { command: 'python3', args: [] },
+  });
+  const identity = file => {
+    const info = fs.lstatSync(file, { bigint: true });
+    return [String(info.dev), String(info.ino)];
+  };
+  fs.writeFileSync(path.join(swapMod.updaterDir(userData), 'swap-progress.json'), JSON.stringify({
+    paths: [target, staged, plan.backup], original: identity(target), replacement: identity(staged),
+  }));
+  fs.renameSync(target, plan.backup);
+  const pending = swapMod.consumeSwapResult(userData, target, 'linux');
+  assert.equal(pending.status, 'interrupted');
+  assert.equal(fs.existsSync(target), false);
+  execFileSync(pending.recoveryPath, [], { timeout: 5000 });
+  assert.equal(fs.readFileSync(path.join(target, 'version'), 'utf8'), 'original');
+  assert.equal(swapMod.consumeSwapResult(userData, target, 'linux').status, 'rolled_back');
 });
 
 test('CLI updater checks, downloads verified zip, and updates an installed portable CLI in place', {
@@ -1005,25 +1037,20 @@ test('CLI updater checks, downloads verified zip, and updates an installed porta
   const zipBytes = fs.readFileSync(zipPath);
   const zipSha = sha256(zipBytes);
 
-  let baseUrl = '';
-  baseUrl = await startServer(t, (req, res) => {
-    if (req.url === '/manifest.json') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      return res.end(JSON.stringify({
+  const baseUrl = 'https://github.com';
+  const fetchImpl = async url => {
+    if (url === `${baseUrl}/manifest.json`) {
+      return Response.json({
         labVersion: '0.10.0',
         cliSupportedVersion: '1.5.16',
         assets: {
           [core.CLI_ASSET]: { name: core.CLI_ASSET, size: zipBytes.length, sha256: zipSha, url: `${baseUrl}/cli.zip` },
         },
-      }));
+      });
     }
-    if (req.url === '/cli.zip') {
-      res.writeHead(200, { 'content-length': String(zipBytes.length) });
-      return res.end(zipBytes);
-    }
-    res.writeHead(404);
-    res.end();
-  });
+    if (url === `${baseUrl}/cli.zip`) return new Response(zipBytes);
+    return new Response(null, { status: 404 });
+  };
 
   const makeBuffer = () => {
     let text = '';
@@ -1036,9 +1063,9 @@ test('CLI updater checks, downloads verified zip, and updates an installed porta
     directory: cliDir,
     dataDir,
     installInfo: JSON.parse(fs.readFileSync(path.join(cliDir, 'install.json'), 'utf8')),
+    fetchImpl,
     manifestUrl: `${baseUrl}/manifest.json`,
     apiUrl: null,
-    allowLoopback: true,
     stdout: checkOut,
     stderr: makeBuffer(),
   });
@@ -1052,9 +1079,9 @@ test('CLI updater checks, downloads verified zip, and updates an installed porta
     directory: cliDir,
     dataDir,
     installInfo: JSON.parse(fs.readFileSync(path.join(cliDir, 'install.json'), 'utf8')),
+    fetchImpl,
     manifestUrl: `${baseUrl}/manifest.json`,
     apiUrl: null,
-    allowLoopback: true,
     stdout: out,
     stderr: makeBuffer(),
   });
@@ -1328,4 +1355,21 @@ test('createElectronFetch handles 404+403 sequence without TimeoutError, late re
   await assert.rejects(pending, /cancelled/);
   lateReq.emit('response', new PassThrough());
   assert.equal(lateAborts, 2);
+});
+
+test('startup never cleans a backup if interrupted between result publication and journal removal', t => {
+  const dir = fs.realpathSync(makeTempDir(t));
+  const userData = path.join(dir, 'data');
+  const updater = swapMod.updaterDir(userData);
+  const target = path.join(dir, 'Antigravity Lab');
+  const backup = path.join(dir, '.agy-lab-backup-interrupted');
+  fs.mkdirSync(updater, { recursive: true });
+  fs.mkdirSync(target);
+  fs.mkdirSync(backup);
+  fs.writeFileSync(path.join(updater, 'swap-progress.json'), '{}');
+  fs.writeFileSync(path.join(updater, swapMod.RESULT_FILE), JSON.stringify({ status: 'succeeded', target, backup }));
+  const result = swapMod.consumeSwapResult(userData, target);
+  assert.equal(result.status, 'interrupted');
+  assert.ok(result.recoveryPath);
+  assert.ok(fs.existsSync(backup));
 });

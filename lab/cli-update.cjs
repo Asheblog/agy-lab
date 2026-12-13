@@ -309,7 +309,10 @@ async function runCliUpdate(args, {
       // A portable entry still chooses Node from PATH; an installed entry pins its executable.
       ...(installInfo.portable ? [] : ['--node', process.execPath]),
     ], {
-      env: { ...env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+      env: {
+        ...env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8',
+        AGY_LAB_CLI_UPDATE_FROM_VERSION: installInfo.labVersion || '',
+      },
       timeout: 120000,
       windowsHide: true,
     });

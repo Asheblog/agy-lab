@@ -128,9 +128,10 @@ class SwapHelperTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             target = root / "Antigravity Lab"
-            staged = root / "staged"
+            staging_root = root / ".agy-lab-staging-test"
+            staged = staging_root / "Antigravity Lab"
             target.mkdir()
-            staged.mkdir()
+            staged.mkdir(parents=True)
             result_file = root / "last-result.json"
             with patch.object(swap_helper, "pid_running", return_value=True):
                 code = swap_helper.execute_swap(
@@ -139,7 +140,8 @@ class SwapHelperTest(unittest.TestCase):
                         "pids": [999999],
                         "target": str(target),
                         "staged": str(staged),
-                        "backup": str(root / "backup"),
+                        "stagingRoot": str(staging_root),
+                        "backup": str(root / ".agy-lab-backup-test"),
                         "resultFile": str(result_file),
                     },
                     exit_timeout=0.05,
@@ -150,6 +152,59 @@ class SwapHelperTest(unittest.TestCase):
             result = json.loads(result_file.read_text(encoding="utf-8"))
             self.assertEqual(result["status"], "failed")
             self.assertIn("超时", result["error"])
+
+    def test_interrupted_swap_recovers_original_without_starting_a_new_update(self):
+        for replace_done in (False, True):
+            with self.subTest(replace_done=replace_done), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                target = root / "Antigravity Lab"
+                staging_root = root / ".agy-lab-staging-test"
+                staged = staging_root / "Antigravity Lab"
+                backup = root / ".agy-lab-backup-test"
+                result = root / "last-result.json"
+                target.mkdir()
+                staged.mkdir(parents=True)
+                (target / "version").write_text("old", encoding="utf-8")
+                (staged / "version").write_text("new", encoding="utf-8")
+                plan = {"target": str(target), "staged": str(staged), "stagingRoot": str(staging_root),
+                        "backup": str(backup), "resultFile": str(result)}
+
+                def interrupted_rename(source, destination, **_options):
+                    if source != staged or replace_done:
+                        source.rename(destination)
+                    if source == staged:
+                        raise SystemExit(99)
+
+                with patch.object(swap_helper, "rename_with_retry", side_effect=interrupted_rename):
+                    with self.assertRaises(SystemExit):
+                        swap_helper.execute_swap(plan)
+                self.assertFalse(result.exists())
+                self.assertEqual((backup / "version").read_text(encoding="utf-8"), "old")
+
+                self.assertEqual(swap_helper.execute_swap(plan, recovery_only=True), 0)
+                data = json.loads(result.read_text(encoding="utf-8"))
+                self.assertEqual(data["status"], "succeeded" if replace_done else "rolled_back")
+                self.assertEqual((target / "version").read_text(encoding="utf-8"), "new" if replace_done else "old")
+                self.assertFalse((root / "swap-progress.json").exists())
+                self.assertEqual(swap_helper.execute_swap(plan, recovery_only=True), 0)
+
+    @unittest.skipIf(os.name == "nt", "requires directory symlink privileges")
+    def test_swap_refuses_to_use_a_symlink_as_the_staging_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "Antigravity Lab"
+            target.mkdir()
+            elsewhere = root / "user-data"
+            (elsewhere / "Antigravity Lab").mkdir(parents=True)
+            staging_root = root / ".agy-lab-staging-test"
+            staging_root.symlink_to(elsewhere, target_is_directory=True)
+            plan = {"target": str(target), "staged": str(staging_root / "Antigravity Lab"),
+                    "stagingRoot": str(staging_root), "backup": str(root / ".agy-lab-backup-test"),
+                    "resultFile": str(root / "last-result.json")}
+            with self.assertRaises(RuntimeError):
+                swap_helper.execute_swap(plan)
+            self.assertTrue(target.exists())
+            self.assertTrue((elsewhere / "Antigravity Lab").exists())
 
 
 class BuildPatchesAndCacheTest(unittest.TestCase):

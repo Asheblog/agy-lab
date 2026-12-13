@@ -6,9 +6,10 @@ import ctypes
 import errno
 import json
 import os
-import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -68,12 +69,29 @@ def rename_with_retry(source, destination, timeout=RENAME_TIMEOUT_SECONDS):
             time.sleep(POLL_INTERVAL_SECONDS)
 
 
+def sync_directory(path):
+    if os.name != "nt":
+        directory = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
 def write_result(result_file, payload):
     path = Path(result_file)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        sync_directory(path.parent)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def relaunch_app(relaunch_target, platform_name):
@@ -93,24 +111,69 @@ def relaunch_app(relaunch_target, platform_name):
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def validate_paths(target, staged, backup):
-    if not os.path.lexists(target):
-        raise RuntimeError(f"当前安装目录不存在：{target}")
-    if not os.path.lexists(staged):
-        raise RuntimeError(f"更新暂存目录不存在：{staged}")
-    if target == staged or target in staged.parents or staged in target.parents:
-        raise RuntimeError("更新暂存目录与目标目录不能重叠。")
-    if os.path.lexists(backup):
-        raise RuntimeError(f"备份路径已存在：{backup}")
+def plan_path(value):
+    path = Path(value)
+    if not path.is_absolute() or not path.name or path.name == "..":
+        raise RuntimeError("更新计划必须包含完整路径。")
+    # Resolve the parent only. Following a symlink at the leaf would bypass the directory check.
+    return path.parent.resolve() / path.name
+
+
+def directory_identity(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISDIR(info.st_mode) or
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise RuntimeError(f"更新路径必须是真实目录：{path}")
+    return [str(info.st_dev), str(info.st_ino)]
+
+
+def validate_paths(target, staged, backup, staging_root, result_file):
+    if (not staging_root.name.startswith(".agy-lab-staging-") or
+            not backup.name.startswith(".agy-lab-backup-") or
+            backup.parent != target.parent or staging_root.parent != target.parent or
+            len({target, backup, staging_root}) != 3 or
+            staged.parent != staging_root or staged.name not in {"Antigravity Lab", "Antigravity Lab.app"} or
+            result_file.name != "last-result.json" or
+            any(path in result_file.parents for path in (target, backup, staging_root))):
+        raise RuntimeError("更新计划中的安装、暂存或备份路径不合法。")
+    directory_identity(staging_root)
+
+
+def recover_swap(paths, journal, recorded, finish, rename_timeout):
+    target, staged, backup = paths
+    old, new = recorded["original"], recorded["replacement"]
+    installed, pending, saved = map(directory_identity, paths)
+    if installed == new and saved == old and pending is None:
+        finish("succeeded", journal=journal)
+        return 0
+    if installed is None and saved == old:
+        rename_with_retry(backup, target, timeout=rename_timeout)
+    elif installed != old or saved is not None:
+        raise RuntimeError("安装或备份已变化，无法自动恢复。请保留现有目录。")
+    finish("rolled_back", journal=journal, detail="上次更新中断，已恢复原安装。")
+    return 0
+
+
+def rollback_failed_swap(target, backup, original, rename_timeout):
+    rolled_back = False
+    if directory_identity(target) is None and directory_identity(backup) == original:
+        rename_with_retry(backup, target, timeout=rename_timeout)
+        rolled_back = True
+    restored = directory_identity(target) == original and directory_identity(backup) is None
+    return rolled_back, restored
 
 
 def execute_swap(plan, *, relaunch_fn=relaunch_app, exit_timeout=EXIT_TIMEOUT_SECONDS,
-                 rename_timeout=RENAME_TIMEOUT_SECONDS):
-    target = Path(plan["target"]).resolve()
-    staged = Path(plan["staged"]).resolve()
-    backup = Path(plan["backup"]).resolve()
-    staging_root = Path(plan["stagingRoot"]).resolve() if plan.get("stagingRoot") else None
-    result_file = Path(plan["resultFile"]).resolve()
+                 rename_timeout=RENAME_TIMEOUT_SECONDS, recovery_only=False):
+    target = plan_path(plan["target"])
+    staged = plan_path(plan["staged"])
+    backup = plan_path(plan["backup"])
+    staging_root = plan_path(plan["stagingRoot"])
+    result_file = plan_path(plan["resultFile"])
+    journal = result_file.with_name("swap-progress.json")
     platform_name = plan.get("platform") or sys.platform
     relaunch = plan.get("relaunch")
     pids = plan.get("pids") or []
@@ -118,79 +181,99 @@ def execute_swap(plan, *, relaunch_fn=relaunch_app, exit_timeout=EXIT_TIMEOUT_SE
         "fromVersion": plan.get("fromVersion"),
         "toVersion": plan.get("toVersion"),
         "target": str(target),
+        "staged": str(staged),
         "backup": str(backup),
-        "stagingRoot": str(staging_root) if staging_root else None,
+        "stagingRoot": str(staging_root),
         "finishedAt": int(time.time()),
     }
 
+    def finish(status, *, journal=None, detail=None):
+        result = {**base_result, "status": status, "rolledBack": status == "rolled_back"}
+        if detail:
+            result["error"] = detail
+        if status == "succeeded":
+            result.update(installedIdentity=directory_identity(target), backupIdentity=directory_identity(backup))
+        if journal:
+            sync_directory(target.parent)
+        write_result(result_file, result)
+        if journal:
+            journal.unlink(missing_ok=True)
+            sync_directory(journal.parent)
+
+    paths = (target, staged, backup)
+    names = [str(item) for item in paths]
+    validate_paths(target, staged, backup, staging_root, result_file)
+    if not recovery_only and not wait_for_pids(pids, timeout=exit_timeout):
+        finish("failed", detail="等待旧版进程退出超时，已保留原安装。")
+        return 1
+
     try:
-        validate_paths(target, staged, backup)
+        if journal.exists():
+            recorded = json.loads(journal.read_text(encoding="utf-8"))
+            if recorded.get("paths") != names:
+                raise RuntimeError("发现另一项未完成的更新，请先恢复该更新。")
+            return recover_swap(paths, journal, recorded, finish, rename_timeout)
+        if recovery_only:
+            return 0
+        original, replacement, existing_backup = map(directory_identity, paths)
+        if original is None or replacement is None or existing_backup is not None:
+            raise RuntimeError("当前安装或暂存目录不存在，或备份路径已存在。")
+        write_result(journal, {"paths": names, "original": original, "replacement": replacement})
     except Exception as error:
-        write_result(result_file, {**base_result, "status": "failed", "rolledBack": False, "error": str(error)})
+        finish("failed", detail=str(error))
         return 1
-
-    if not wait_for_pids(pids, timeout=exit_timeout):
-        write_result(result_file, {
-            **base_result,
-            "status": "failed",
-            "rolledBack": False,
-            "error": "等待旧版进程退出超时，已保留原安装。",
-        })
-        return 1
-
-    moved_old = False
     try:
         rename_with_retry(target, backup, timeout=rename_timeout)
-        moved_old = True
         rename_with_retry(staged, target, timeout=rename_timeout)
     except Exception as error:
         rolled_back = False
-        rollback_error = None
-        if moved_old and os.path.lexists(backup) and not os.path.lexists(target):
-            try:
-                rename_with_retry(backup, target, timeout=rename_timeout)
-                rolled_back = True
-            except Exception as undo_error:
-                rollback_error = str(undo_error)
         message = str(error)
-        if rollback_error:
-            message += f"；自动回滚失败：{rollback_error}（备份位于 {backup}）"
-        write_result(result_file, {
-            **base_result,
-            "status": "rolled_back" if rolled_back else "failed",
-            "rolledBack": rolled_back,
-            "error": message,
-        })
-        if (rolled_back or not moved_old) and plan.get("relaunchOnFailure") and relaunch:
+        try:
+            rolled_back, restored = rollback_failed_swap(target, backup, original, rename_timeout)
+        except Exception as undo_error:
+            restored = False
+            message += f"；自动回滚失败：{undo_error}（备份位于 {backup}）"
+        finish("rolled_back" if rolled_back else "failed", journal=journal if restored else None, detail=message)
+        if restored and plan.get("relaunchOnFailure") and relaunch:
             try:
                 relaunch_fn(relaunch, platform_name)
             except OSError:
                 pass
         return 1
 
-    if staging_root and staging_root.exists() and staging_root != target and target not in staging_root.parents:
-        shutil.rmtree(staging_root, ignore_errors=True)
-
-    write_result(result_file, {**base_result, "status": "succeeded", "rolledBack": False})
+    try:
+        staging_root.rmdir()
+    except OSError:
+        # Leave a nonempty staging directory in place. The new version is already installed.
+        pass
+    finish("succeeded", journal=journal)
     if relaunch:
         try:
             relaunch_fn(relaunch, platform_name)
         except OSError as error:
-            write_result(result_file, {
-                **base_result,
-                "status": "succeeded",
-                "rolledBack": False,
-                "relaunchError": str(error),
-            })
+            success = json.loads(result_file.read_text(encoding="utf-8"))
+            write_result(result_file, {**success, "relaunchError": str(error)})
     return 0
 
 
 def main():
     parser = argparse.ArgumentParser(description="Swap staged AGY Lab update into place.")
     parser.add_argument("--plan", type=Path, required=True, help="Path to swap-plan.json")
+    parser.add_argument("--recover", action="store_true", help="Recover an interrupted swap without starting a new update")
     args = parser.parse_args()
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
-    sys.exit(execute_swap(plan))
+    if plan_path(plan["resultFile"]).parent != args.plan.resolve().parent:
+        parser.error("The swap result must be in the plan directory.")
+    lock_path = args.plan.with_name("swap.lock")
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(descriptor, "r+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        sys.exit(execute_swap(plan, recovery_only=args.recover))
 
 
 if __name__ == "__main__":

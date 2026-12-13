@@ -112,6 +112,15 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       });
       if (response === 0) openRelease(evaluation.release.releaseUrl);
     },
+    showSourceDowngrade({ currentAg, localAntigravityVersion }) {
+      return show({
+        type: 'warning',
+        title: '已暂停更新',
+        message: `本机原版 Antigravity ${localAntigravityVersion} 低于当前 Lab 使用的 ${currentAg}`,
+        detail: `更新会导致内核降级。请先将原版更新到 Lab 支持的 ${currentAg} 或更高版本，再检查更新。`,
+        buttons: ['确定'],
+      });
+    },
     async showSourceArchMismatch(evaluation) {
       const { response } = await show({
         type: 'warning',
@@ -199,7 +208,9 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
         : `当前 AGY Lab v${evaluation.currentLab} 已适配 Antigravity ${latestAg}，你本机原版是 ${localAg}`;
       const summary = isLabNewer ? formatReleaseSummary(evaluation.release?.notes) : '';
       let guidance;
-      if (evaluation.canUpdateLabOnly) {
+      if (evaluation.sourceDowngrade) {
+        guidance = `当前 Lab 使用 Antigravity ${evaluation.currentAg}。为避免内核降级，请先将本机原版升级至 ${latestAg}。`;
+      } else if (evaluation.canUpdateLabOnly) {
         guidance = `目标版本：AGY Lab v${evaluation.targetLab}（当前 v${evaluation.currentLab}）`;
       } else if (evaluation.sourceSupported === false) {
         guidance = `新版 AGY Lab v${evaluation.targetLab} 已不再支持原版 ${localAg}，需先升级原版至 ${latestAg}。`;
@@ -305,6 +316,20 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       if (response === 0 && logPath) shell.showItemInFolder(logPath);
     },
     async showPreviousSwapFailure(previous) {
+      if (previous.recoveryPath) {
+        const { response } = await show({
+          type: 'warning',
+          title: '上次更新中断',
+          message: '请先恢复上次安装，再继续更新。',
+          detail: [previous.error, '退出 Lab 后运行以下恢复脚本。它会检查安装记录，恢复旧版或确认新版已安装。',
+            previous.recoveryPath].filter(Boolean).join('\n'),
+          buttons: ['显示恢复脚本', '关闭'],
+          defaultId: 0,
+          cancelId: 1,
+        });
+        if (response === 0) shell.showItemInFolder(previous.recoveryPath);
+        return;
+      }
       const title = previous.rolledBack ? '更新已回滚' : '上次更新未完成';
       const message = previous.rolledBack
         ? '替换新版本时失败，已自动恢复原版本。'

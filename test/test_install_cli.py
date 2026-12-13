@@ -71,6 +71,30 @@ class CliInstallTest(unittest.TestCase):
         self.assertEqual((self.cli_dir / "cli-launcher.cjs").read_text(), "console.log('updated launcher');\n")
         self.assertEqual(session.read_text(), "existing session")
 
+    def test_waiting_update_rechecks_the_version_after_acquiring_the_process_lock(self):
+        self.install()
+        marker = self.cli_dir / "install.json"
+        existing = json.loads(marker.read_text(encoding="utf-8"))
+        env = {**os.environ, "AGY_LAB_CLI_UPDATE_FROM_VERSION": existing["labVersion"]}
+        child = None
+        try:
+            with install_cli.lock_installation(self.cli_dir.resolve()):
+                child = subprocess.Popen(
+                    [sys.executable, SCRIPT, "--source", self.source, "--update-dir", self.cli_dir, "--node", self.node],
+                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    child.communicate(timeout=0.5)
+                marker.write_text(json.dumps({**existing, "labVersion": "9.0.0"}), encoding="utf-8")
+            _, error = child.communicate(timeout=5)
+            self.assertNotEqual(child.returncode, 0)
+            self.assertIn("版本发生变化", error)
+            self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["labVersion"], "9.0.0")
+        finally:
+            if child is not None and child.poll() is None:
+                child.kill()
+                child.communicate(timeout=5)
+
     def test_existing_unmanaged_entry_and_unsupported_cli_are_preserved(self):
         self.bin_dir.mkdir(parents=True)
         entry = self.bin_dir / "agy-lab"
