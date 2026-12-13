@@ -356,9 +356,9 @@ def patch_role_resolution(source):
             f'else{{let agyP={m["eligible"]}(agyPick.planner,y),agyE={m["eligible"]}(agyPick.executor,z),'
             f'agyExec=agyE!=={m["unspec"]}?agyE:{m["eligible"]}(q,z);'
             f'x={{planner:agyP!=={m["unspec"]}?agyP:{m["eligible"]}(p,y),'
-            f'executor:agyLabMapExecutor(agyExec,r),defaultPlanner:A,defaultExecutor:agyLabMapExecutor(B,r)}}}}'
-            'if(x.executor===null||(!x.executor&&x.defaultExecutor===null))return null;'
+            f'executor:agyExec,defaultPlanner:A,defaultExecutor:B}}}}'
             f'}}x={m["pair"]}(d,x);'
+            'if(!agyPick.isDefault&&x){x=agyLabExecutionPair(x,r);if(x===null)return null;}'
             'if(!agyPick.isDefault&&!x&&(agyPick.planner||agyPick.executor||p||q))return null'
         ),
         "Orchestrator role resolution",

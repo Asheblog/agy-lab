@@ -164,27 +164,20 @@ function systemInstructionText(parts) {
   return compactContent(parsed);
 }
 
-// Tool attachments travel as user content in both APIs. Keep their origin local
-// so the executor can retain the entire exchange without changing the wire format.
-const toolAttachments = new WeakMap();
 const toolSignatures = new WeakMap();
-const unpairedToolNotes = new WeakMap();
-
-function toolAttachmentKind(message) {
-  return toolAttachments.get(message);
-}
+const unpairedToolNotes = new WeakSet();
 
 function toolCallSignature(call) {
   return toolSignatures.get(call);
 }
 
-function unpairedToolOutputOffset(message) {
-  return unpairedToolNotes.get(message);
+function isUnpairedToolHistory(message) {
+  return unpairedToolNotes.has(message);
 }
 
 function latestToolBatchUnpaired(messages) {
-  const latest = messages.findLast(message => message.role === 'tool' || unpairedToolNotes.has(message));
-  return unpairedToolNotes.has(latest);
+  const latest = messages.findLast(message => message.role === 'tool' || isUnpairedToolHistory(message));
+  return isUnpairedToolHistory(latest);
 }
 
 function unpairedToolHistory(calls, results, stringifyToolValue) {
@@ -193,8 +186,7 @@ function unpairedToolHistory(calls, results, stringifyToolValue) {
   const outputs = results.map(({ id, name, response }) => ({ id, name, response }));
   const prefix = `${note}\nRecorded calls: ${stringifyToolValue(inputs)}\nRecorded outputs: `;
   const message = { role: 'assistant', content: prefix + stringifyToolValue(outputs) };
-  toolAttachments.set(message, 'tool');
-  unpairedToolNotes.set(message, prefix.length);
+  unpairedToolNotes.add(message);
   return message;
 }
 
@@ -204,7 +196,6 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
   const pendingResults = [];
   const pendingUserParts = [];
   let pendingAssistant;
-  let pendingAttachments = 0;
   let callNumber = 0;
   if (request.systemInstruction?.parts?.length) {
     messages.push({ role: 'system', content: systemInstructionText(request.systemInstruction.parts) });
@@ -221,7 +212,6 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
     // results wait for the IDs of the rest of the batch.
     if (result.parts?.length) {
       pendingUserParts.push(...contentParts(result.parts));
-      pendingAttachments += result.parts.length;
     }
     pendingResults.push(result);
   }
@@ -250,13 +240,8 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
 
   function flushUserParts() {
     if (pendingCalls.length || !pendingUserParts.length) return;
-    const message = { role: 'user', content: compactContent(pendingUserParts) };
-    if (pendingAttachments) {
-      toolAttachments.set(message, pendingAttachments === pendingUserParts.length ? 'tool' : 'mixed');
-    }
-    messages.push(message);
+    messages.push({ role: 'user', content: compactContent(pendingUserParts) });
     pendingUserParts.length = 0;
-    pendingAttachments = 0;
   }
 
   const contents = request.contents || [];
@@ -558,6 +543,6 @@ function responseMetadataTracker(fallbackModel) {
 
 module.exports = {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
-  requestProviderStream, clientHeaders, generationSession, modelThoughtKind, plainSystemInstructionText, toolAttachmentKind,
-  latestToolBatchUnpaired, toolCallSignature, unpairedToolOutputOffset,
+  requestProviderStream, clientHeaders, generationSession, modelThoughtKind, plainSystemInstructionText,
+  latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory,
 };

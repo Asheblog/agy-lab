@@ -15,7 +15,6 @@ const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
-const { ExecutorWindows } = require('./executor-window.cjs');
 const { normalizeBaseUrl } = require('./provider-wire.cjs');
 
 const MAX_HOST_STREAM_RETRIES = 2;
@@ -97,7 +96,6 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
         },
         onUsage: (report, written) => {
           usage = report;
-          options.cache.executorWindow?.report(report);
           cacheWriteTokens = written;
         },
         onChunk: async chunk => {
@@ -160,7 +158,6 @@ function createNativeRoute({
   onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
 }) {
   const hostStreamRetries = new Map();
-  const executorWindows = includeOrchestratorExec ? new ExecutorWindows() : undefined;
 
   function allowHostStreamRetry(fingerprint) {
     const now = performance.now();
@@ -207,8 +204,7 @@ function createNativeRoute({
     const original = structuredClone(envelope.request || {});
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
-    const executor = variant.orchestratorExec && executorWindows;
-    const cacheScope = executor ? `executor:${connectionId}` : connectionId;
+    const cacheScope = variant.orchestratorExec && includeOrchestratorExec ? `executor:${connectionId}` : connectionId;
     const stabilityId = cliReferences ? `cli:${connectionId}` : cacheScope;
     const retryFingerprint = () => digest(stabilityId, connection.model, variant.effort || '',
       variant.serviceTier || '', sessionId || '', original.contents || []);
@@ -226,8 +222,7 @@ function createNativeRoute({
       return;
     }
     if (controller.signal.aborted) return;
-    const { request, offered, diagnostics } = prepared;
-    const cache = { ...prepared.cache };
+    const { request, offered, diagnostics, cache } = prepared;
     const lastUpdate = cache.historyUpdates?.at(-1);
     const systemUpdate = lastUpdate?.after === (request.contents?.length ?? 0);
     const result = {
@@ -274,12 +269,6 @@ function createNativeRoute({
     }
     const startedAt = performance.now();
     const conversationId = activity && extractConversationId(envelope);
-    if (executor) {
-      cache.executorWindow = executor.bind({
-        session: cache.session, model: variant.id, limit: variant.contextTokens,
-        historyUpdates: cache.historyUpdates, result,
-      });
-    }
     const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: declaredToolNames(original) });
     let responseHeaders;
     let limitHit = false;

@@ -227,20 +227,23 @@
       if (!destroyed) (pickerCard.hidden ? fetchForm : pickerCard).scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
 
-    function tokenControl({ label, title, tokens, onSave, statusText }) {
+    function tokenControl({ label, title, tokens, followsModelContext, onSave, statusText }) {
+      const size = String(tokens / 1000);
       const input = el('input', {
         className: 'agy-lab-input compact',
         type: 'number',
         min: '8',
         max: '10000',
         step: 'any',
-        value: String(tokens / 1000),
+        value: followsModelContext ? '' : size,
+        placeholder: followsModelContext ? size : undefined,
         disabled: busy,
       });
       input.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
         try {
-          const saved = await onSave(Math.round(Number(input.value) * 1000));
-          setStatus(statusText(saved));
+          const reset = followsModelContext !== undefined && !input.value && !input.validity?.badInput;
+          const saved = await onSave(reset ? null : Math.round(Number(input.value) * 1000));
+          setStatus(statusText(saved, reset));
         } finally { await renderConnections(); }
       }));
       return el('label', { className: 'agy-lab-context', title }, label, input, 'K');
@@ -262,10 +265,14 @@
     function orchestratorContextControl(row) {
       return tokenControl({
         label: txt('编排执行', 'Orch Exec'),
-        title: txt('Orchestrator 执行模型上下文，重启 Lab 后生效', 'Orchestrator executor context window (restart to apply)'),
-        tokens: row.orchestratorContextTokens ?? Math.min(row.contextTokens || 512000, 353000),
+        title: txt('留空跟随此模型的普通上下文，重启 Lab 后生效', 'Leave blank to use this model’s context window. Restart Lab to apply.'),
+        tokens: row.orchestratorContextTokens ?? row.contextTokens,
+        followsModelContext: row.followsModelContext,
         onSave: tokens => api.setOrchestratorContext(row.id, tokens),
-        statusText: saved => txt(
+        statusText: (saved, reset) => reset ? txt(
+          `${row.model} 的编排执行已恢复跟随普通上下文，重启 Lab 后生效。`,
+          `${row.model} execution now follows its context window. Restart Lab to apply.`,
+        ) : txt(
           `${row.model} 的编排执行上下文已设为 ${saved.orchestratorContextTokens / 1000}K，重启 Lab 后生效。`,
           `${row.model} orchestrator executor context set to ${saved.orchestratorContextTokens / 1000}K (restart to apply).`,
         ),

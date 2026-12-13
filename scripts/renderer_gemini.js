@@ -106,10 +106,11 @@ function agyLabKeyBilling(option, original) {
 function agyLabKeyRequest(pair, options, create, proto) {
     if (!pair) return pair;
     const planner = options.find(item => item.value === pair.planModel);
-    // Older hosts can collapse two identical picks into a planner-only pair.
-    const executor = pair.executionModel === undefined
-        ? planner : options.find(item => item.value === pair.executionModel);
     const info = planner?.agyLabByok;
+    if (pair.executionModel === undefined) {
+        return info ? {...pair, planModel: info.modelId, agyLabByok: info} : pair;
+    }
+    const executor = options.find(item => item.value === pair.executionModel);
     const target = executor?.agyLabByok;
     if (!info && !target) return pair;
     if (!info && !planner?.agyLabKeyNative) return null;

@@ -143,7 +143,7 @@ def run_renderer(source, scenario):
 
 
 class RendererRolesTest(unittest.TestCase):
-    def test_context_indicator_decodes_executor_window_and_never_changes_planner(self):
+    def test_context_indicator_uses_host_usage_and_limit_without_interception(self):
         indicator = """
         function summarize(a) {
             var c=a.estimatedTokensUsed,d=a.maxContextTokens;a=a.tokenGroups;
@@ -152,10 +152,9 @@ class RendererRolesTest(unittest.TestCase):
         """
         result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST + indicator), """
             const usage = (used, max) => summarize({estimatedTokensUsed:used,maxContextTokens:max,tokenGroups:[]});
-            console.log(JSON.stringify([usage(368704, 512000), usage(30899, 0x1000000+353000),
-                usage(368704, 0x1000000+353000), usage(120000, 353000)]));
+            console.log(JSON.stringify([usage(368704, 512000), usage(30899, 353000), usage(368704, 353000)]));
         """)
-        self.assertEqual(result, [[368704, 512000], [30899, 353000], None, [120000, 353000]])
+        self.assertEqual(result, [[368704, 512000], [30899, 353000], [368704, 353000]])
 
     def test_context_indicator_defaults_on_and_respects_native_preferences(self):
         result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
@@ -447,13 +446,15 @@ class RendererRolesTest(unittest.TestCase):
             prefs = {orchestratorModel: 1202, orchestratorExecutorModel: 525};
             const extPlanGoogleExec = send();
 
-            // External planner + same external executor -> planner stays 1202 (512K), executor maps to 1203 (353K).
+            // Let the native resolver collapse duplicate choices before mapping an actual handoff.
             prefs = {orchestratorModel: 1202, orchestratorExecutorModel: 1202};
             const extBoth = send();
 
-            // Slot exhaustion must not silently send a shared-checkpoint executor.
+            // A real handoff needs its execution slot. A duplicate choice never needs one.
             prefs = {orchestratorModel: 532, orchestratorExecutorModel: 1205};
             const noCompanion = config();
+            prefs = {orchestratorModel: 1205, orchestratorExecutorModel: 1205};
+            const sameWithoutCompanion = send();
 
             // Per-conversation pick stores regular 1202, sends hidden 1203.
             prefs = {};
@@ -463,7 +464,7 @@ class RendererRolesTest(unittest.TestCase):
 
             console.log(JSON.stringify({
                 visiblePlanners, visibleExecutors, googlePlanExtExec, triggerLabel,
-                extPlanGoogleExec, extBoth, noCompanion, picked, pickedSend,
+                extPlanGoogleExec, extBoth, noCompanion, sameWithoutCompanion, picked, pickedSend,
             }));
         """
         legacy = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), scenario)
@@ -472,8 +473,9 @@ class RendererRolesTest(unittest.TestCase):
         self.assertEqual(legacy["googlePlanExtExec"], {"planModel": 532, "planExecuteConfig": {"executionModel": 1203}})
         self.assertEqual(legacy["triggerLabel"], "Gemini Plan / GPT (High)")
         self.assertEqual(legacy["extPlanGoogleExec"], {"planModel": 1202, "planExecuteConfig": {"executionModel": 525}})
-        self.assertEqual(legacy["extBoth"], {"planModel": 1202, "planExecuteConfig": {"executionModel": 1203}})
+        self.assertEqual(legacy["extBoth"], {"planModel": 1202})
         self.assertIsNone(legacy["noCompanion"])
+        self.assertEqual(legacy["sameWithoutCompanion"], {"planModel": 1205})
         self.assertEqual(legacy["picked"], "0:1202")
         self.assertEqual(legacy["pickedSend"], {"planModel": 532, "planExecuteConfig": {"executionModel": 1203}})
 
@@ -487,11 +489,16 @@ class RendererRolesTest(unittest.TestCase):
             prefs = {orchestratorModel: 532, orchestratorExecutorModel: 1202};
             const state = resolveConfig('conversation');
             revision = 2;
-            console.log(JSON.stringify([state.config, send(state)]));
+            const mixed = [state.config, send(state)];
+            prefs = {orchestratorModel: 1202, orchestratorExecutorModel: 1202};
+            const same = resolveConfig('conversation');
+            console.log(JSON.stringify([...mixed, same.config, send(same)]));
         """)
         self.assertEqual(modern, [
             {"revision": 1, "planModel": 532, "executionModel": 1203},
             {"revision": 2, "planModel": 532, "executionModel": 1203},
+            {"revision": 2, "planModel": 1202},
+            {"revision": 2, "planModel": 1202},
         ])
 
     def test_unknown_selection_persistence_is_rejected(self):

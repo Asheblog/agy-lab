@@ -2,7 +2,6 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { ExecutorWindows } = require('../lab/executor-window.cjs');
 const { createNativeRoute } = require('../lab/native-route.cjs');
 const { SignatureStore } = require('../lab/native-signatures.cjs');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
@@ -41,12 +40,9 @@ test('keeps the newest tool exchange when an availability update follows it', ()
     [chatRequest, 'messages', item => item.role === 'tool', 'content'],
     [responsesRequest, 'input', item => item.type === 'function_call_output', 'output'],
   ]) {
-    const result = {};
-    const executorWindow = new ExecutorWindows().bind({ limit: 8000, historyUpdates, result });
-    const payload = build(connection, request, undefined, { historyUpdates, executorWindow });
-    assert.match(payload[field].find(type)[content], /^start .+shortened.+ end$/s);
+    const payload = build(connection, request, undefined, { historyUpdates });
+    assert.equal(payload[field].find(type)[content], output);
     assert.match(payload[field].at(-1).content, /write_file/);
-    assert.equal(result.executorWindow.shortened, true);
   }
   assert.equal(contents.at(-1).parts[0].functionResponse.response, output);
 });
@@ -141,19 +137,17 @@ test('unpaired objects and attachments keep their history and do not impersonate
   ]);
 });
 
-test('a missing-ID history note is retained and its large outputs can be excerpted for execution', () => {
+test('a missing-ID history note retains the full tool outputs in both interfaces', () => {
+  const earlier = 'begin' + 'abc'.repeat(11000);
   const contents = [user, modelParts(call('read_file', undefined, 'original a.txt'), call('read_file', undefined, 'original b.txt')),
-    modelParts(toolResult('read_file', undefined, 'begin' + 'abc'.repeat(11000)), toolResult('read_file', undefined, 'other output end'))];
+    modelParts(toolResult('read_file', undefined, earlier), toolResult('read_file', undefined, 'other output end'))];
   const request = { contents, tools: tools('read_file') };
   for (const [build, field] of [[chatRequest, 'messages'], [responsesRequest, 'input']]) {
-    const result = {};
-    const executorWindow = new ExecutorWindows().bind({ limit: 8000, result });
-    const output = build(connection, request, undefined, { executorWindow })[field];
+    const output = build(connection, request)[field];
     const note = output.find(item => typeof item.content === 'string' && item.content.includes('Recorded calls:'));
-    assert.match(note.content, /original a\.txt.*original b\.txt.*\nRecorded outputs:.*begin.*shortened.*other output end/s);
     assert.equal(note.role, 'assistant');
-    assert.equal(result.executorWindow.shortened, true);
-    assert.ok(result.executorWindow.estimatedTokens <= 8000);
+    assert.match(note.content, /original a\.txt.*original b\.txt.*\nRecorded outputs:.*other output end/s);
+    assert.ok(note.content.includes(earlier));
   }
 });
 

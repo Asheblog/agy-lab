@@ -122,6 +122,31 @@ test('same-host GPT connections remain separately selectable in normal and Gemin
   assert.deepEqual(gemini.models().models[0], before);
 });
 
+test('execution follows the model until explicitly set and can return to following it', context => {
+  const { connections, directory } = desktopConnections(context);
+  const file = path.join(directory, 'model-connections.json');
+  const baseUrl = 'https://example.test/v1';
+  fs.writeFileSync(file, JSON.stringify([
+    { id: 'auto', model: 'one', baseUrl, contextTokens: 720000 },
+    { id: 'custom', model: 'two', baseUrl, contextTokens: 512000, orchestratorContextTokens: 353000 },
+  ]));
+  const settings = () => connections.describeConnections().map(row =>
+    [row.orchestratorContextTokens, row.followsModelContext]);
+  assert.deepEqual(settings(), [[720000, true], [353000, false]]);
+  connections.setContextTokens('auto', 1000000);
+  connections.setContextTokens('custom', 1000000);
+  assert.deepEqual(settings(), [[1000000, true], [353000, false]]);
+  // An explicit value stays fixed even if the ordinary window happens to match it.
+  connections.setOrchestratorContextTokens('auto', 1000000);
+  connections.setContextTokens('auto', 640000);
+  assert.deepEqual(settings(), [[1000000, false], [353000, false]]);
+  assert.equal(connections.setOrchestratorContextTokens('custom', null).orchestratorContextTokens, 1000000);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file))[1], 'orchestratorContextTokens'), false);
+  assert.throws(() => connections.setContextTokens('custom', null), /8K/);
+  connections.setContextTokens('custom', 128000);
+  assert.deepEqual(settings(), [[1000000, false], [128000, true]]);
+});
+
 test('adds discovered models with an existing connection credential', context => {
   const { connections, directory, electron } = desktopConnections(context);
 
@@ -148,10 +173,11 @@ test('adds discovered models with an existing connection credential', context =>
 
   // A reported context size fills an unset one; the user's own size survives a refetch.
   assert.equal(same.contextTokens, 512000);
-  assert.equal(same.orchestratorContextTokens, 353000);
-  assert.equal(connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] })[0].contextTokens, 400000);
+  assert.equal(same.orchestratorContextTokens, 512000);
+  const [reported] = connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] });
+  assert.equal(reported.contextTokens, 400000);
+  assert.equal(reported.orchestratorContextTokens, 400000);
   assert.equal(connections.setContextTokens(same.id, 128000).contextTokens, 128000);
-  // An unset Orchestrator executor context caps at the model's own context window instead of jumping to 353K.
   assert.equal(connections.listConnections().find(row => row.id === same.id).orchestratorContextTokens, 128000);
   assert.equal(connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] })[0].contextTokens, 128000);
   assert.throws(() => connections.setContextTokens(same.id, 100), /8K/);
@@ -299,7 +325,7 @@ test('keeps SIWC and API key connections separate for the same model', async con
   });
   assert.deepEqual(await connections.resolveConnection(subscription.id, signal), {
     siwcAccountId: 'account-a', effortOverride: REASONING_EFFORTS,
-    id: subscription.id, model: 'gpt-5.4', authType: 'siwc', baseUrl, contextTokens: 512000, orchestratorContextTokens: 353000, apiKey: 'test-oauth-token',
+    id: subscription.id, model: 'gpt-5.4', authType: 'siwc', baseUrl, contextTokens: 512000, orchestratorContextTokens: 512000, apiKey: 'test-oauth-token',
   });
   let discoveryWait;
   mockUpstream(context, async (url, init) => {

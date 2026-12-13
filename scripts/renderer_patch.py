@@ -43,17 +43,6 @@ def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False):
             r'{asChild:!0,openOnHover:!0,delay:250,closeDelay:150}\2',
             "context and quota indicator hover",
         )
-    # With no provider usage the host may estimate the full pre-projection history.
-    # Suppress an impossible fraction and never expose the internal checkpoint limit.
-    if 'a.estimatedTokensUsed' in source and 'a.maxContextTokens' in source:
-        budget = Path(__file__).resolve().parents[1] / "lab" / "executor-budget.cjs"
-        decoder = budget.read_text(encoding="utf-8").split("module.exports")[0]
-        source = replace_one(
-            source, r'var c=a\.estimatedTokensUsed,d=a\.maxContextTokens;a=a\.tokenGroups',
-            lambda _: decoder + 'var c=a.estimatedTokensUsed,d=agyLabExecutorBudget(a.maxContextTokens);'
-            'if(d!==a.maxContextTokens&&c>d)return;a=a.tokenGroups',
-            "executor context indicator",
-        )
     return inject_powertools_scope_bridge(source) if powertools_scope_bridge else source
 
 

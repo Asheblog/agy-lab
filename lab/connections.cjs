@@ -33,7 +33,7 @@ function write(rows) {
 function publicRow(row) {
   const {
     id, model, baseUrl, reasoningEfforts, effortOverride, authType,
-    contextTokens, orchestratorContextTokens, wireApi, orchestratorOnly, supportsImages,
+    contextTokens, wireApi, orchestratorOnly, supportsImages,
   } = row;
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
@@ -53,7 +53,10 @@ function publicRow(row) {
 }
 
 function listConnections() {
-  const rows = records().map(publicRow);
+  return labelConnections(records().map(publicRow));
+}
+
+function labelConnections(rows) {
   // Both pickers index by label. Gateways can expose the same model on different
   // paths, which may contain private information, so use the saved connection ID.
   for (const [label, group] of Map.groupBy(rows, connectionLabel)) {
@@ -78,12 +81,14 @@ function getConnection(id) {
 
 // The language server reads the catalogue at startup, so a new size applies after a restart.
 function updateContextField(id, field, value) {
+  const follow = field === 'orchestratorContextTokens' && value === null;
   const tokens = contextTokensOf(value);
-  if (!tokens) throw new Error('上下文大小需在 8K 到 10M 之间。');
+  if (!follow && !tokens) throw new Error('上下文大小需在 8K 到 10M 之间。');
   const rows = records();
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
-  row[field] = tokens;
+  if (follow) delete row[field];
+  else row[field] = tokens;
   write(rows);
   return publicRow(row);
 }
@@ -98,13 +103,15 @@ function setOrchestratorContextTokens(id, value) {
 
 // What the connections window shows: the levels in effect and whether the user chose them.
 function describeConnections() {
-  return listConnections().map(row => {
+  return labelConnections(records().map(saved => {
+    const row = publicRow(saved);
     const speedOptions = speedsFor(row).map(({ id, field, label }) => ({ id, label, enabled: row[field] === true }));
     return {
       ...row, efforts: effortsFor(row), customEfforts: Boolean(row.effortOverride), wireApiChoosable: wireApiChoosable(row),
+      followsModelContext: saved.orchestratorContextTokens == null,
       ...(speedOptions.length && { speedOptions }),
     };
-  });
+  }));
 }
 
 // Sets the user's own levels for a connection, in the standard order; `null` returns to the

@@ -37,11 +37,11 @@ Under **ChatGPT Subscription**, each added model can independently enable **Also
 
 ### Context windows
 
-Set these per connection in **Accounts & Models**, then restart Lab. **Ctx** applies to ordinary chats and Orchestrator planning. It defaults to the provider's reported size, or 512K if none is available. **Orch Exec** applies only to Orchestrator execution. It defaults to the smaller of **Ctx** and 353K. Both fields accept 8K–10M. An explicit executor setting stays in effect when you change **Ctx**.
+Set these per connection in **Accounts & Models**, then restart Lab. **Ctx** applies to ordinary chats and Orchestrator planning. It defaults to the provider's reported size, or 512K if none is available. **Orch Exec** follows the executor model's own **Ctx** by default. For example, a model with a 512K window also gets 512K during execution.
 
-For example, a planner with a 512K window can hand off a conversation with 369K of history to an external executor with a 353K window. When needed, Lab shortens only the copy sent to the executor. It keeps system instructions, the assignment and recent exchanges. It may omit older exchanges or keep only the start and end of a large tool result. The planner retains the original history until its own checkpoint or a manual compaction. Previously compacted history is not restored.
+Both fields accept 8K–10M. An explicit **Orch Exec** value stays in effect when you change **Ctx**. To follow **Ctx** again, clear the execution field and move focus away from it.
 
-Lab uses the provider's reported input count for matching prefixes when available and estimates new content locally. Actual token counts can vary. Shortening the copy requires no additional model calls.
+AGY controls handoffs and compaction. When both roles use the same model and reasoning level, AGY can keep the task with the planner. When a handoff occurs, both roles share the conversation history. If you set the executor to 353K, compaction during execution can shorten the history available to the planner when it resumes. Increasing the limit does not restore previously compacted history.
 
 ### Reasoning Levels
 

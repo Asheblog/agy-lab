@@ -45,14 +45,16 @@ function agyLabIsExecutorCompanion(option) {
     return option.modelId?.startsWith('agy-ext--exec-');
 }
 
-function agyLabMapExecutor(value, catalog) {
-    if (!value || !Array.isArray(catalog)) return value;
+// Map only a real handoff. The native resolver first collapses identical model choices.
+function agyLabExecutionPair(pair, catalog) {
+    const value = pair?.executionModel;
+    if (!value) return pair;
     const regular = catalog.find(item => item?.value === value);
-    if (!regular?.modelId?.startsWith('agy-ext-') || agyLabIsExecutorCompanion(regular)) return value;
+    if (!regular?.modelId?.startsWith('agy-ext-') || agyLabIsExecutorCompanion(regular)) return pair;
     const execId = 'agy-ext--exec-' + regular.modelId.slice('agy-ext-'.length);
     const exec = catalog.find(item => !item?.disabled && item?.modelId === execId && item?.value);
-    // A missing companion (e.g. exhausted slots) must not enable a shared checkpoint.
-    return exec ? exec.value : null;
+    // A missing companion must not silently ignore the execution model's configured limit.
+    return exec ? {...pair, executionModel: exec.value} : null;
 }
 
 function agyLabRenderRoleMenu(props) {

@@ -1195,22 +1195,9 @@ diff --git agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/side
    return discoverSessions(home).slice(0, Math.max(1, Math.min(200, Number(limit) || MAX_SESSIONS)));
  }
  
-@@ -165,24 +171,33 @@ function contextCeiling(step) {
-     step?.context_window_metadata, step];
-   for (const p of objects) {
-     const n = numberOrNull(p?.maxContextTokens, p?.max_context_tokens);
--    if (n > 0) return n;
-+    if (n > 0) return agyLabExecutorBudget(n);
-   }
-   return null;
+@@ -171,18 +177,21 @@ function contextCeiling(step) {
  }
  
-+function agyLabExecutorBudget(tokens, encode = false) {
-+  const offset = 0x1000000;
-+  if (encode) return offset + tokens;
-+  return tokens >= offset + 8000 && tokens <= offset + 10000000 ? tokens - offset : tokens;
-+}
-+
  const sameCall = (turn, call) => (turn.input ?? 0) === (call.input ?? 0)
 -  && (turn.output ?? 0) === (call.output ?? 0) && (turn.cached ?? 0) === (call.cached ?? 0);
 +  && (turn.output ?? 0) === (call.output ?? 0) && (turn.cached ?? 0) === (call.cached ?? 0)
@@ -1220,7 +1207,7 @@ diff --git agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/side
 -  turn.timing = { stream: call.stream, ttft: call.ttft };
 -  turn.maxContext = call.maxContextTokens;
 +  turn.timing = { stream: call.stream ?? turn.timing.stream, ttft: call.ttft ?? turn.timing.ttft };
-+  if (call.maxContextTokens > 0) turn.maxContext = agyLabExecutorBudget(call.maxContextTokens);
++  if (call.maxContextTokens > 0) turn.maxContext = call.maxContextTokens;
    if (call.cacheWrite != null) turn.cacheWrite ??= call.cacheWrite;
 +  const recordedExternal = parseExternalModel(turn.modelInfo);
 +  if (recordedExternal && !parseExternalModel(call)?.source) return;
@@ -1237,7 +1224,7 @@ diff --git agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/side
      };
    }
  }
-@@ -238,7 +253,7 @@ export function extractTurns(steps, calls = []) {
+@@ -238,7 +247,7 @@ export function extractTurns(steps, calls = []) {
      sessionOutput += u.output || 0;
      turns.push({
        stepIndex: s.step_index ?? i, when: getWhen(s), ...u,
@@ -1246,7 +1233,7 @@ diff --git agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/side
      });
    }
    if (!last && turns.length) {
-@@ -285,62 +300,101 @@ function readSubagentUsage(rootDir, { uuid, log }, now) {
+@@ -285,62 +294,101 @@ function readSubagentUsage(rootDir, { uuid, log }, now) {
    const stamp = `${log.file}:${log.size}:${log.modified}:${dbStamp(rootDir, uuid)}`;
    const hit = subCache.get(`${rootDir}:${uuid}`);
    if (hit?.stamp === stamp) return hit.data;
@@ -1387,7 +1374,7 @@ diff --git agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/side
        calls: listRecentCalls(turns),
        lastStepIndex: lastIdx,
      },
-@@ -351,43 +405,46 @@ export function analyzeSteps(steps, options = {}) {
+@@ -351,43 +399,46 @@ export function analyzeSteps(steps, options = {}) {
    return analyzeStepsWithPriced(steps, options).snapshot;
  }
  
@@ -1465,7 +1452,7 @@ diff --git agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/side
    return {
      session: {
        id: session.id, title: session.title || '', workspace: session.workspace, source: session.source,
-@@ -402,7 +459,7 @@ export function analyzeSession(session, options = {}) {
+@@ -402,7 +453,7 @@ export function analyzeSession(session, options = {}) {
   * Safe entrypoint: both IDs are only ever matched against discovered sessions.
   * Priority: manually selected `id` → the host's open `conversationId` → most recently active.
   */

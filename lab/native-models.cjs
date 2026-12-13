@@ -7,7 +7,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { effortsFor } = require('./reasoning.cjs');
 const { speedsFor } = require('./subscription-speed.cjs');
-const { agyLabExecutorBudget } = require('./executor-budget.cjs');
 
 // Declare only formats the wire adapters can encode. Undeclared PDF, audio and video
 // stay on the host's native file-path fallback.
@@ -42,7 +41,6 @@ const SLOT_LAST = 1650;
 // The host compacts at maxTokens - max(maxOutputTokens, HOST_OUTPUT_RESERVE), so the catalogue
 // declares that much more. The macOS build lifts the host's 256K cap (scripts/bundle_context.py).
 const DEFAULT_CONTEXT_TOKENS = 512000;
-const DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS = 353000;
 const MIN_CONTEXT_TOKENS = 8000;
 const MAX_CONTEXT_TOKENS = 10000000;
 const OUTPUT_TOKENS = 32768;
@@ -146,9 +144,7 @@ function variantsFor(connection) {
 }
 
 function orchestratorContextTokensOf(connection) {
-  if (connection?.orchestratorContextTokens) return connection.orchestratorContextTokens;
-  const contextTokens = connection?.contextTokens || DEFAULT_CONTEXT_TOKENS;
-  return Math.min(contextTokens, DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS);
+  return connection?.orchestratorContextTokens ?? connection?.contextTokens ?? DEFAULT_CONTEXT_TOKENS;
 }
 
 function orchestratorExecVariantFor(connection, variant) {
@@ -218,8 +214,6 @@ function placeholderNumber(value) {
 
 function catalogueEntry(variant, slot) {
   const supportsImages = variant.supportsImages === true;
-  const checkpoint = variant.orchestratorExec
-    ? agyLabExecutorBudget(variant.contextTokens, true) : variant.contextTokens;
   return {
     displayName: variant.label,
     model: `MODEL_PLACEHOLDER_M${slot}`,
@@ -229,7 +223,7 @@ function catalogueEntry(variant, slot) {
     supportedMimeTypes: { ...(supportsImages ? SUPPORTED_MIME_TYPES : TEXT_MIME_TYPES) },
     supportsThinking: Boolean(variant.effort),
     recommended: true,
-    maxTokens: checkpoint + Math.max(variant.outputTokens, HOST_OUTPUT_RESERVE),
+    maxTokens: variant.contextTokens + Math.max(variant.outputTokens, HOST_OUTPUT_RESERVE),
     maxOutputTokens: variant.outputTokens,
     quotaInfo: { remainingFraction: 1 },
     ...(variant.iconDetails ? { iconDetails: variant.iconDetails } : {}),
@@ -248,8 +242,8 @@ function injectCatalogue(catalogue, connections, slotTable, { includeOrchestrato
     return !clash;
   });
   const regularVariants = groups.flatMap(group => group.variants);
-  // The planner can be a different connection with a larger window, even when this
-  // connection's two limits match. Always distinguish desktop execution on the wire.
+  // Stable executor IDs keep existing sessions and their provider caches separate.
+  // The renderer only maps an ID after the host has chosen a genuine two-model pair.
   const execVariants = includeOrchestratorExec
     ? regularVariants.flatMap(variant => {
       const connection = connectionById.get(variant.connectionId);
@@ -317,7 +311,7 @@ function contextTokensOf(value) {
 }
 
 module.exports = {
-  DEFAULT_CONTEXT_TOKENS, DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS,
+  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS,
   ORCHESTRATOR_EXEC_PREFIX, SUPPORTED_MIME_TYPES, SlotTable, connectionLabel, contextTokensOf, groupsFor, iconDetailsFor,
   injectCatalogue, orchestratorContextTokensOf, resolveVariant, variantsFor,
 };

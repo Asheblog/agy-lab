@@ -2,7 +2,7 @@
 
 const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
-  latestToolBatchUnpaired, toolCallSignature, unpairedToolOutputOffset } = require('./provider-wire.cjs');
+  latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory } = require('./provider-wire.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
@@ -100,7 +100,7 @@ function consumePrefixText(input, content, messages) {
   let match = matchPrefixSuffix(actual, expected, candidates);
   // A continued reply can contain earlier commentary, and the host may split its text across turns.
   while (match < 0 && input[start - 1]?.role === 'assistant' && typeof input[start - 1].content === 'string' &&
-      unpairedToolOutputOffset(input[start - 1]) === undefined) {
+      !isUnpairedToolHistory(input[start - 1])) {
     const previous = input[--start].content;
     actual = previous + actual;
     spaced = spaced ? `${previous}\n${spaced}` : previous;
@@ -153,8 +153,8 @@ function inputFor(messages) {
       originalCallIds.delete(message.tool_call_id);
       continue;
     }
-    if (message.role !== 'assistant' || unpairedToolOutputOffset(message) !== undefined) {
-      // Retain the locally constructed message's attachment provenance.
+    if (message.role !== 'assistant' || isUnpairedToolHistory(message)) {
+      // Preserve the identity of tool history notes so replay cannot consume them as commentary.
       message.content = inputContent(message.content);
       input.push(message);
       continue;
@@ -215,11 +215,6 @@ function toolFields(request, allowedTools) {
 // `cache` carries the prompt-cache key, callable tools for a stable tool superset,
 // and checkpointed instruction updates to insert at history boundaries.
 function requestFor(connection, request, effort, cache = {}, serviceTier) {
-  const payload = buildRequest(connection, request, effort, cache, serviceTier);
-  return cache.executorWindow ? cache.executorWindow.apply(payload) : payload;
-}
-
-function buildRequest(connection, request, effort, cache, serviceTier) {
   if (!connection?.model) throw new Error('A model name is required');
   if (request.generationConfig?.responseMimeType &&
       request.generationConfig.responseMimeType !== 'text/plain') {

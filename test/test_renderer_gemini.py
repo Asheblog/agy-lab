@@ -71,7 +71,8 @@ const userStatus={isUsingLocalGeminiApiKey:true,cascadeModelConfigData:{
  assert.equal(send(row,null,null),null);
  assert.equal(send(row,null,undefined),null);
  const same=send(row,null,{planModel:2200});
- assert.equal(same.executionModel,0x4c410146);
+ assert.equal(same.executionModel,undefined);
+ assert.equal(same.customModelInfoOverride.vertexModelId,undefined);
  assert.equal(same.customModelInfoOverride.modelName,planned.customModelInfoOverride.modelName);
  const mixed=send(row,null,{planModel:42,executionModel:2200});
  assert.equal(mixed.planModel,42);

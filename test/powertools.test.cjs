@@ -1168,7 +1168,7 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
     return decodeGeneration(Buffer.from([10, bytes.length + 5, 74, bytes.length + 3, 82, bytes.length + 1, 32, ...bytes]))
       .context.maxTokens;
   };
-  assert.equal(contextCapacity(0x1000000 + 353000), 353000);
+  assert.equal(contextCapacity(353000), 353000);
   assert.equal(contextCapacity(512000), 512000);
   const { shortSubagentModel } = await importLib('subagents.mjs');
   const { createPricingStore, estimateCost } = await importLib('pricing.mjs');

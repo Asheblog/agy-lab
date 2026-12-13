@@ -1,6 +1,5 @@
 import { cp } from 'node:fs/promises';
 import path from 'node:path';
-import { agyLabExecutorBudget } from '../lab/executor-budget.cjs';
 
 const STATS_START = '    function SessionStatsDetails({ data }) {';
 const STATS_ROOT = "      return h('div', { className: 'flex flex-col pb-0.5', 'data-testid': 'agy-session-stats' },";
@@ -338,9 +337,6 @@ export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
   await patchFile(sessionFile, src => replaceOnce(src, "'./lab_speed_core.mjs'", "'./lab-speed-core.mjs'", 'session adapter core import'));
   await patchFile(path.join(libDir, 'dashboard.mjs'), src => patchDashboard(src, replaceOnce));
   await patchFile(path.join(libDir, 'analytics.mjs'), src => patchAnalytics(src, replaceOnce));
-  await patchFile(path.join(libDir, 'database.mjs'), src => replaceOnce(
-    agyLabExecutorBudget.toString() + '\n' + src, 'maxTokens: first(context, 4),',
-    'maxTokens: agyLabExecutorBudget(first(context, 4)),', 'executor context capacity'));
   await patchFile(path.join(libDir, 'context.mjs'), src => patchContext(src, replaceOnce));
   await patchFile(path.join(libDir, 'session-parser.mjs'), src => patchParser(src, replaceOnce));
   await patchFile(path.join(libDir, 'native-host.mjs'), src => patchHost(src, replaceOnce));

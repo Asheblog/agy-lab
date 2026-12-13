@@ -117,7 +117,7 @@ async function runBusy(message, operation, status = $('status')) {
 }
 
 // Edits a context size in thousands of tokens; the language server picks it up on restart.
-function tokenField({ label, title, tokens, onSave, statusText }) {
+function tokenField({ label, title, tokens, followsModelContext, onSave, statusText }) {
   const field = document.createElement('label');
   const input = document.createElement('input');
   field.className = 'context';
@@ -126,12 +126,14 @@ function tokenField({ label, title, tokens, onSave, statusText }) {
   input.min = '8';
   input.max = '10000';
   input.step = 'any';
-  input.value = String(tokens / 1000);
+  if (followsModelContext) input.placeholder = String(tokens / 1000);
+  else input.value = String(tokens / 1000);
   input.disabled = busy;
   input.onchange = () => runBusy('正在保存…', async () => {
     try {
-      const saved = await onSave(Math.round(Number(input.value) * 1000));
-      $('status').textContent = statusText(saved);
+      const reset = followsModelContext !== undefined && !input.value && !input.validity?.badInput;
+      const saved = await onSave(reset ? null : Math.round(Number(input.value) * 1000));
+      $('status').textContent = statusText(saved, reset);
     } finally {
       await renderConnections();
     }
@@ -153,10 +155,13 @@ function contextField(row) {
 function orchestratorContextField(row) {
   return tokenField({
     label: '编排执行',
-    title: 'Orchestrator 执行模型上下文，重启 Lab 后生效',
-    tokens: row.orchestratorContextTokens ?? Math.min(row.contextTokens || 512000, 353000),
+    title: '留空跟随此模型的普通上下文，重启 Lab 后生效',
+    tokens: row.orchestratorContextTokens ?? row.contextTokens,
+    followsModelContext: row.followsModelContext,
     onSave: tokens => api.setOrchestratorContext(row.id, tokens),
-    statusText: saved => `${row.model} 的编排执行上下文已设为 ${saved.orchestratorContextTokens / 1000}K，重启 Lab 后生效。`,
+    statusText: (saved, reset) => reset
+      ? `${row.model} 的编排执行已恢复跟随普通上下文，重启 Lab 后生效。`
+      : `${row.model} 的编排执行上下文已设为 ${saved.orchestratorContextTokens / 1000}K，重启 Lab 后生效。`,
   });
 }
 
