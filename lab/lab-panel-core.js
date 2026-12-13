@@ -143,37 +143,51 @@
   function createGoogleImportPreview(api, renderRows) {
     let revision = 0;
     let current;
+    let selection;
     let timer;
-    function invalidate() {
+    function clearPreview() {
       clearTimeout(timer);
       revision++;
       current = undefined;
       renderRows([]);
     }
+    function invalidate() {
+      selection = undefined;
+      clearPreview();
+    }
+    function select(index, checked) {
+      const id = current?.rows[index]?.selectionId;
+      if (!id) return;
+      // Until the first explicit choice, valid records are included by default.
+      selection ??= new Set(current.rows.filter(row => !row.error).map(row => row.selectionId));
+      if (checked) selection.add(id);
+      else selection.delete(id);
+    }
     async function preview(text) {
       clearTimeout(timer);
-      if (!text.trim()) return invalidate();
+      if (!text.trim()) return clearPreview();
       const version = ++revision;
       let rows;
       try { rows = await api.googleBackupPreview(text); }
       catch (error) { rows = [{ error: cleanError(error) }]; }
       if (version !== revision) return;
       current = { text, rows };
-      renderRows(rows);
+      renderRows(rows, row => !row.error && (!selection || selection.has(row.selectionId)));
       return rows;
     }
     return {
       invalidate,
+      select,
       preview,
       schedule(text) {
-        invalidate();
+        clearPreview();
         if (text.trim()) timer = setTimeout(() => void preview(text), 250);
       },
       async forSubmit(text) {
         if (current?.text === text) return current.rows;
         const rows = await preview(text);
         // A fresh multi-account list must be seen before any verification starts.
-        return rows?.length === 1 ? rows : null;
+        return rows?.length === 1 && !selection ? rows : null;
       },
     };
   }

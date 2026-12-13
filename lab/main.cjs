@@ -194,7 +194,7 @@ register('google-switch', async email => {
 register('google-add', google.prepareAdd);
 register('google-backup-preview', text => {
   if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');
-  return googleBackup.preview(text);
+  return googleBackup.preview(text, { selectionIds: true });
 });
 register('google-backup-import', async (text, indexes) => {
   if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');

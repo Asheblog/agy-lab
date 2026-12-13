@@ -129,9 +129,10 @@
       if (open) backupInput.focus();
     }
 
-    function renderBackupRows(rows) {
+    function renderBackupRows(rows, isSelected) {
       backupRows.replaceChildren(...rows.map((row, index) => {
-        const box = el('input', { type: 'checkbox', value: String(index), checked: rows.length === 1 && !row.error, disabled: Boolean(row.error) });
+        const box = el('input', { type: 'checkbox', value: String(index), checked: isSelected(row), disabled: Boolean(row.error) });
+        box.addEventListener('change', () => backup.select(index, box.checked));
         return el('label', { className: `agy-lab-check agy-lab-import-row${row.error ? ' error' : ''}` },
           box,
           el('span', { className: 'agy-lab-grow', style: { fontWeight: '500' } }, row.label || txt(`第 ${index + 1} 项`, `Item ${index + 1}`)),
@@ -201,6 +202,7 @@
           rowEl?.classList.remove('error');
           rowEl?.classList.add('imported');
           box.checked = false;
+          backup.select(Number(box.value), false);
           box.disabled = true;
           const nameSpan = rowEl?.querySelector('.agy-lab-grow');
           if (nameSpan) nameSpan.textContent = item.email;

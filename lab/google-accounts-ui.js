@@ -117,14 +117,15 @@ function showBackup(open) {
   $('googleImportOpen').setAttribute('aria-expanded', String(open));
   (open ? backupInput : $('googleImportOpen')).focus();
 }
-function renderBackupRows(rows) {
+function renderBackupRows(rows, isSelected) {
   backupRows.replaceChildren(...rows.map((row, index) => {
     const label = document.createElement('label');
     label.className = 'check import-row' + (row.error ? ' error' : '');
     const box = document.createElement('input');
     box.type = 'checkbox';
     box.value = String(index);
-    box.checked = rows.length === 1 && !row.error;
+    box.checked = isSelected(row);
+    box.onchange = () => backup.select(index, box.checked);
     box.disabled = Boolean(row.error);
     const name = document.createElement('span');
     name.className = 'grow';
@@ -200,6 +201,7 @@ $('googleBackupSubmit').onclick = () => runBusy('', async () => {
     row.classList.remove('error');
     row.classList.add('imported');
     box.checked = false;
+    backup.select(Number(box.value), false);
     box.disabled = true;
     row.querySelector('.grow').textContent = item.email;
     state.textContent = item.current ? '当前账号' : '已导入';

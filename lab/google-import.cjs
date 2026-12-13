@@ -2,6 +2,8 @@
 // Parses bare refresh tokens and Google account JSON exported by Antigravity account tools.
 // Messages never quote the input, since it holds long-lived credentials.
 
+const { createHmac, randomBytes } = require('node:crypto');
+const previewKey = randomBytes(32);
 const MAX_BYTES = 1024 * 1024;
 const TOKEN = /^[\x21-\x7e]{8,8192}$/;
 const GOOGLE_REFRESH_PREFIX = /^1\//;
@@ -64,13 +66,20 @@ function fields(row) {
   return { refreshToken, accessToken, email: email?.toLowerCase(), idToken };
 }
 
-function preview(text) {
+function preview(text, { selectionIds = false } = {}) {
   let rows;
   try { rows = recordsOf(text); } catch (error) { return [{ error: error.message }]; }
+  const occurrences = new Map();
   return rows.map((row, index) => {
     try {
-      const { email } = fields(row);
-      return { label: email || `账号 ${index + 1}` };
+      const account = fields(row);
+      const label = account.email || `账号 ${index + 1}`;
+      if (!selectionIds) return { label };
+      // Labels can collide or change after reordering. Never expose credentials or a stable token hash.
+      const id = createHmac('sha256', previewKey).update(JSON.stringify(account)).digest('base64url');
+      const occurrence = occurrences.get(id) ?? 0;
+      occurrences.set(id, occurrence + 1);
+      return { label, selectionId: `${id}.${occurrence}` };
     } catch (error) { return { error: error.message }; }
   });
 }

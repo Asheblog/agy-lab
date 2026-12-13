@@ -1127,3 +1127,41 @@ test('Google import binds selections to the displayed preview and discards stale
   preview.invalidate();
   assert.equal(shown.length, 0);
 });
+
+test('Google import defaults valid rows on and keeps explicit choices across edits without matching by label', async () => {
+  const { sandbox } = rendererFixture();
+  const { preview } = require('../lab/google-import.cjs');
+  const first = { email: 'same@example.test', refresh_token: '1/first-fixture' };
+  const second = { email: 'same@example.test', refresh_token: '1/second-fixture' };
+  const changed = { ...first, refresh_token: '1/changed-fixture' };
+  let checked;
+  const state = sandbox.__agyLabUi.createGoogleImportPreview({
+    googleBackupPreview: text => preview(text, { selectionIds: true }),
+  }, (rows, isSelected) => { checked = Array.from(rows, row => isSelected(row)); });
+
+  const original = JSON.stringify([first, second, { email: 'missing@example.test' }]);
+  const rows = await state.preview(original);
+  assert.doesNotMatch(JSON.stringify(rows), /1\/(first|second)-fixture/);
+  assert.deepEqual(Object.keys(rows[0]), ['label', 'selectionId']);
+  assert.deepEqual(checked, [true, true, false]);
+  state.select(1, false);
+  state.schedule(original + ' ');
+  assert.equal(await state.forSubmit(original + ' '), null);
+  assert.deepEqual(checked, [true, false, false]);
+  const edited = JSON.stringify([second, first, changed], null, 2);
+  state.schedule(edited);
+  assert.equal(await state.forSubmit(edited), null);
+  assert.deepEqual(checked, [false, true, false]);
+  assert.equal((await state.forSubmit(edited)).length, 3);
+  state.select(1, false); // Successfully imported.
+  const single = JSON.stringify(first);
+  state.schedule(single);
+  assert.equal(await state.forSubmit(single), null);
+  assert.deepEqual(checked, [false]);
+  state.invalidate();
+  await state.preview(JSON.stringify([first, first]));
+  assert.deepEqual(checked, [true, true]);
+  state.select(0, false);
+  await state.preview(JSON.stringify([first, first], null, 2));
+  assert.deepEqual(checked, [false, true]);
+});
