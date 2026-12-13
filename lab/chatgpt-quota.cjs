@@ -288,6 +288,8 @@ function formatResetCountdown(resetsAtSec, nowMs = Date.now(), lang = 'zh') {
   return mins > 0 ? `${mins}m` : '<1m';
 }
 
+const QUOTA_STORAGE_UNREADABLE = 'CHATGPT_QUOTA_STORAGE_UNREADABLE';
+
 function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
   const withLock = lock ? fn => lock(file, fn) : fn => fn();
 
@@ -299,14 +301,20 @@ function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
     if (!file) return emptyState();
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (parsed?.version !== 1 || !parsed.accounts || typeof parsed.accounts !== 'object') return emptyState();
+      if (parsed?.version !== 1 || !parsed.accounts || typeof parsed.accounts !== 'object' || Array.isArray(parsed.accounts) ||
+          (parsed.codexBridgeEnabled !== undefined && typeof parsed.codexBridgeEnabled !== 'boolean')) {
+        throw new Error('Invalid ChatGPT quota file format');
+      }
       return {
         version: 1,
         codexBridgeEnabled: parsed.codexBridgeEnabled !== false,
         accounts: parsed.accounts,
       };
-    } catch {
-      return emptyState();
+    } catch (cause) {
+      if (cause.code === 'ENOENT') return emptyState();
+      throw Object.assign(new Error('无法读取本机 ChatGPT 额度数据。已保留原文件，暂停 Codex 额度读取。', { cause }), {
+        code: QUOTA_STORAGE_UNREADABLE,
+      });
     }
   }
 
@@ -439,7 +447,7 @@ function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
   }
 
   function summarizeAll(accounts, codexSnapshot = null, at = now(), oauthData = null, options = {}) {
-    const state = readState();
+    const state = options.storageUnavailable ? { codexBridgeEnabled: false, accounts: {} } : readState();
     return accounts.map(account => summarizeAccount(account, codexSnapshot, at, state, oauthData, options));
   }
 
@@ -457,6 +465,7 @@ function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
 }
 
 module.exports = {
+  QUOTA_STORAGE_UNREADABLE,
   CHATGPT_USAGE_URL,
   CODEX_QUOTA_TTL_MS,
   FIVE_HOUR_MS,

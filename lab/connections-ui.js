@@ -39,7 +39,7 @@ function updateControls() {
   const quotaBusy = busy || Boolean(window.siwcQuotaUi?.isRefreshing?.());
   if ($('siwcQuotaRefresh')) $('siwcQuotaRefresh').disabled = quotaBusy;
   if ($('siwcUsageLink')) $('siwcUsageLink').disabled = busy;
-  if ($('siwcCodexBridge')) $('siwcCodexBridge').disabled = quotaBusy;
+  if ($('siwcCodexBridge')) $('siwcCodexBridge').disabled = quotaBusy || !window.siwcQuotaUi?.canSetBridge();
   $('newSource').hidden = sourceMode === 'custom';
   $('newSource').disabled = busy;
   $('picker').hidden = !availableModels.length;

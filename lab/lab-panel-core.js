@@ -139,6 +139,45 @@
   }
 
   // Push notifications and invoke replies can reach the renderer in either order.
+  // Selection indexes are valid only for the most recently displayed input.
+  function createGoogleImportPreview(api, renderRows) {
+    let revision = 0;
+    let current;
+    let timer;
+    function invalidate() {
+      clearTimeout(timer);
+      revision++;
+      current = undefined;
+      renderRows([]);
+    }
+    async function preview(text) {
+      clearTimeout(timer);
+      if (!text.trim()) return invalidate();
+      const version = ++revision;
+      let rows;
+      try { rows = await api.googleBackupPreview(text); }
+      catch (error) { rows = [{ error: cleanError(error) }]; }
+      if (version !== revision) return;
+      current = { text, rows };
+      renderRows(rows);
+      return rows;
+    }
+    return {
+      invalidate,
+      preview,
+      schedule(text) {
+        invalidate();
+        if (text.trim()) timer = setTimeout(() => void preview(text), 250);
+      },
+      async forSubmit(text) {
+        if (current?.text === text) return current.rows;
+        const rows = await preview(text);
+        // A fresh multi-account list must be seen before any verification starts.
+        return rows?.length === 1 ? rows : null;
+      },
+    };
+  }
+
   function createQuotaSnapshotState(onExpire) {
     let latest = null;
     let revision;
@@ -185,6 +224,7 @@
 
   Object.assign(ui, {
     createLabApi,
+    createGoogleImportPreview,
     createQuotaSnapshotState,
     el,
     svgIcon,

@@ -5,9 +5,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { createChatgptQuotaStore } = require('../lab/chatgpt-quota.cjs');
+const { createChatgptQuotaStore, QUOTA_STORAGE_UNREADABLE } = require('../lab/chatgpt-quota.cjs');
 const { createDesktopChatgptQuota } = require('../lab/chatgpt-quota-desktop.cjs');
 const { createCodexQuotaBridge } = require('../lab/codex-quota-bridge.cjs');
+const { runChatgptCommand } = require('../lab/cli-chatgpt.cjs');
 
 const at = Date.UTC(2026, 11, 9);
 const account = (id, active = true) => ({
@@ -34,6 +35,60 @@ function makeBridge(queryServer) {
     detectBinary: async () => ({ available: true, path: '/synthetic/codex' }),
   });
 }
+
+test('a temporary read failure preserves tracked usage and a disabled bridge', t => {
+  const { file, store } = makeStore(t);
+  store.setCodexBridgeEnabled(false);
+  store.recordGeneration({ accountId: 'alice', usage: { promptTokenCount: 12 } });
+  const read = fs.readFileSync;
+  const original = read(file, 'utf8');
+  const readMock = t.mock.method(fs, 'readFileSync', (target, ...args) => {
+    if (target === file) throw Object.assign(new Error('fixture read error'), { code: 'EIO' });
+    return read(target, ...args);
+  });
+  assert.throws(() => store.recordGeneration({ accountId: 'bob' }), { code: QUOTA_STORAGE_UNREADABLE });
+  readMock.mock.restore();
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.equal(store.getSettings().codexBridgeEnabled, false);
+  assert.equal(store.summarizeAccount(account('alice')).localUsage.window5h.inputTokens, 12);
+});
+
+test('an unreadable quota file blocks Codex reads, reports the problem and stays intact', async t => {
+  const { file, store } = makeStore(t);
+  const original = JSON.stringify({ version: 2, codexBridgeEnabled: false, accounts: {} });
+  fs.writeFileSync(file, original);
+  const read = t.mock.fn(async () => idle);
+  const peek = t.mock.fn(() => idle);
+  const coordinator = createDesktopChatgptQuota({ store, bridge: { read, peek }, listAccounts: () => [account('alice')] });
+  const published = [];
+  coordinator.subscribe(({ snapshot }) => published.push(snapshot));
+
+  const snapshot = await coordinator.getSnapshot({ force: true });
+  assert.equal(snapshot.bridgeEnabled, false);
+  assert.equal(snapshot.bridgeStatus, 'storage_error');
+  assert.match(snapshot.storageError, /无法读取本机 ChatGPT 额度/);
+  assert.equal(snapshot.accounts[0].accountId, 'alice');
+  await assert.rejects(coordinator.setCodexBridgeEnabled(true), { code: QUOTA_STORAGE_UNREADABLE });
+  coordinator.recordGeneration({ accountId: 'alice', usage: { promptTokenCount: 12 } });
+  assert.equal(coordinator.peekSnapshot().bridgeStatus, 'storage_error');
+  assert.equal(published.at(-1).storageError, snapshot.storageError);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(peek.mock.callCount(), 0);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+});
+
+test('CLI quota reports an unreadable quota file before consulting Codex', async t => {
+  const { file, store } = makeStore(t);
+  fs.writeFileSync(file, '{broken');
+  const read = t.mock.fn(async () => idle);
+  const chatgpt = { ready() {}, accounts: { list: () => [account('alice')] }, quotaStore: store, bridge: { read } };
+  await assert.rejects(runChatgptCommand(['quota', '--refresh'], chatgpt), { code: QUOTA_STORAGE_UNREADABLE });
+  const print = t.mock.fn();
+  await runChatgptCommand(['list'], chatgpt, print);
+  assert.match(print.mock.calls[0].arguments[0], /alice@example\.com[\s\S]*无法读取本机 ChatGPT 额度/);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{broken');
+});
 
 test('a delayed WHAM refresh cannot restore the former active account or write its obsolete result', async t => {
   const { store } = makeStore(t);

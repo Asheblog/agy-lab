@@ -1097,3 +1097,33 @@ test('lab-panel-popover mounts inside the native scrollable quota list instead o
   assert.match(injected.textContent, /ChatGPT Subscription/);
   assert.match(injected.textContent, /Weekly limit/);
 });
+
+test('Google import binds selections to the displayed preview and discards stale lookups', async () => {
+  const { sandbox } = rendererFixture();
+  const previous = Promise.withResolvers();
+  const batch = [{ label: 'first' }, { label: 'second' }];
+  const single = [{ label: 'one' }];
+  let shown;
+  const preview = sandbox.__agyLabUi.createGoogleImportPreview({
+    googleBackupPreview(text) {
+      if (text === 'old') return previous.promise;
+      return text === 'single' ? single : batch;
+    },
+  }, rows => { shown = rows; });
+
+  const old = preview.preview('old');
+  preview.schedule('new batch');
+  assert.equal(shown.length, 0);
+  assert.equal(await preview.forSubmit('new batch'), null);
+  assert.equal(shown, batch);
+  previous.resolve(single);
+  await old;
+  assert.equal(shown, batch);
+  assert.equal(await preview.forSubmit('new batch'), batch);
+  preview.schedule('new batch ');
+  assert.equal(shown.length, 0);
+  assert.equal(await preview.forSubmit('new batch '), null);
+  assert.equal(await preview.forSubmit('single'), single);
+  preview.invalidate();
+  assert.equal(shown.length, 0);
+});

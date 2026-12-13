@@ -102,13 +102,16 @@
       cancelBtn.disabled = false;
       addBtn.textContent = hasAccounts ? txt('添加账号', 'Add account') : 'Sign in with ChatGPT';
       addBtn.disabled = busy;
-      bridgeBar.hidden = !hasAccounts || allOauthReady;
+      const storageError = quotaSnapshot?.storageError;
+      bridgeBar.hidden = !hasAccounts || (allOauthReady && !storageError);
       if (quotaSnapshot) {
         bridgeBox.checked = quotaSnapshot.bridgeEnabled !== false;
         const notePair = quotaSnapshot.bridgeEnabled ? BRIDGE_NOTES[quotaSnapshot.bridgeStatus] : null;
-        bridgeNote.textContent = notePair ? txt(notePair[0], notePair[1]) : '';
+        bridgeNote.textContent = storageError
+          ? txt(storageError, 'Cannot read quota settings. Local Codex access is paused.')
+          : notePair ? txt(notePair[0], notePair[1]) : '';
       }
-      bridgeBox.disabled = busy || refreshingQuota;
+      bridgeBox.disabled = busy || refreshingQuota || !quotaSnapshot || Boolean(storageError);
       bodyHost.querySelectorAll('button').forEach(b => { b.disabled = busy; });
     }
 
@@ -315,7 +318,7 @@
       refreshingQuota = true;
       syncControls();
       try { acceptQuota(await api.siwcQuota(force)); }
-      catch { /* preserve previous quota */ }
+      catch (error) { if (force && !destroyed) statusEl.textContent = cleanError(error); }
       finally {
         refreshingQuota = false;
         if (!destroyed) render();
@@ -326,10 +329,11 @@
       if (!api.siwcSetCodexBridge) return;
       const enabled = Boolean(bridgeBox.checked);
       refreshingQuota = true;
+      statusEl.textContent = '';
       syncControls();
       void api.siwcSetCodexBridge(enabled)
         .then(acceptQuota)
-        .catch(() => {})
+        .catch(error => { if (!destroyed) statusEl.textContent = cleanError(error); })
         .finally(() => { refreshingQuota = false; if (!destroyed) render(); });
     });
 

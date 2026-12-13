@@ -57,10 +57,7 @@
     let state = { supported: false, accounts: [], importAvailable: false };
     let overlay = quotaOverlay;
     let fileContents = '';
-    let backupPreview = [];
-    let previewText = '';
-    let previewTimer;
-    let previewVersion = 0;
+    const backup = ui.createGoogleImportPreview(api, renderBackupRows);
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-google-section' } });
     const titleEl = el('h2', { className: 'agy-lab-section-title' }, txt('Google 账号', 'Google Accounts'));
@@ -118,16 +115,11 @@
     }
 
     function resetBackup() {
-      previewVersion += 1;
-      clearTimeout(previewTimer);
+      backup.invalidate();
       fileContents = '';
       backupInput.value = '';
       backupInput.placeholder = txt('粘贴 Refresh Token、Cockpit 导出的账号 JSON，或选择文件', 'Paste Refresh Token, account JSON, or choose a file');
       backupFile.value = '';
-      backupRows.replaceChildren();
-      backupPreview = [];
-      previewText = '';
-      backupStatus.textContent = '';
     }
 
     function showBackup(open) {
@@ -138,9 +130,8 @@
     }
 
     function renderBackupRows(rows) {
-      backupPreview = rows;
       backupRows.replaceChildren(...rows.map((row, index) => {
-        const box = el('input', { type: 'checkbox', value: String(index), checked: !row.error, disabled: Boolean(row.error) });
+        const box = el('input', { type: 'checkbox', value: String(index), checked: rows.length === 1 && !row.error, disabled: Boolean(row.error) });
         return el('label', { className: `agy-lab-check agy-lab-import-row${row.error ? ' error' : ''}` },
           box,
           el('span', { className: 'agy-lab-grow', style: { fontWeight: '500' } }, row.label || txt(`第 ${index + 1} 项`, `Item ${index + 1}`)),
@@ -151,29 +142,10 @@
         : (rows.length > 1 ? txt('选择要导入的账号，再点「验证并导入」。', 'Select accounts to import, then click Verify & import.') : '');
     }
 
-    async function previewBackup() {
-      const text = fileContents || backupInput.value;
-      const version = ++previewVersion;
-      if (!text.trim()) {
-        backupRows.replaceChildren();
-        backupPreview = [];
-        previewText = '';
-        backupStatus.textContent = '';
-        return;
-      }
-      let rows;
-      try { rows = await api.googleBackupPreview(text); }
-      catch (error) { rows = [{ error: cleanError(error) }]; }
-      if (destroyed || version !== previewVersion) return;
-      previewText = text;
-      renderBackupRows(rows);
-    }
-
     backupInput.addEventListener('input', () => {
       fileContents = '';
       backupFile.value = '';
-      clearTimeout(previewTimer);
-      previewTimer = setTimeout(() => { if (!busy && !destroyed) void previewBackup(); }, 250);
+      backup.schedule(backupInput.value);
     });
     backupFile.addEventListener('change', () => {
       const file = backupFile.files?.[0];
@@ -185,20 +157,21 @@
         } else {
           fileContents = await file.text();
           backupInput.placeholder = file.name;
-          await previewBackup();
+          await backup.preview(fileContents);
         }
         statusEl.textContent = '';
       });
     });
 
     async function handleImportSubmit() {
-      await runBusy(txt('正在向 Google 验证账号…', 'Verifying with Google…'), async () => {
+      await runBusy('', async () => {
         const text = fileContents || backupInput.value;
         if (!text.trim()) {
           backupStatus.textContent = txt('请粘贴 Refresh Token、账号 JSON 或选择文件。', 'Paste a Refresh Token, JSON, or choose a file.');
           return;
         }
-        if (!backupPreview.length || previewText !== text) await previewBackup();
+        const backupPreview = await backup.forSubmit(text);
+        if (destroyed || !backupPreview?.length) return;
         if (backupPreview.every(r => r.error)) {
           backupStatus.textContent = backupPreview[0].error;
           return;
@@ -208,6 +181,7 @@
           backupStatus.textContent = txt('请选择要导入的账号。', 'Select at least one account.');
           return;
         }
+        statusEl.textContent = txt('正在向 Google 验证账号…', 'Verifying with Google…');
         const result = await api.googleBackupImport(text, selectedBoxes.map(b => Number(b.value)));
         applyState({ supported: true, accounts: result.accounts, importAvailable: result.importAvailable });
         const byIndex = new Map(result.results.map(item => [item.index, item]));
@@ -407,7 +381,7 @@
       },
       destroy() {
         destroyed = true;
-        clearTimeout(previewTimer);
+        backup.invalidate();
         window.removeEventListener('focus', onFocus);
         if (typeof offRenewal === 'function') offRenewal();
       },

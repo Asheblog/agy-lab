@@ -63,11 +63,15 @@ function listConnections() {
   return rows;
 }
 
+function decryptKey(key) {
+  return key ? safeStorage.decryptString(Buffer.from(key, 'base64')) : '';
+}
+
 function getConnection(id) {
   const row = records().find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
   if (row.authType === 'siwc') throw new Error('ChatGPT 订阅连接需要异步获取令牌。');
-  const apiKey = row.key ? safeStorage.decryptString(Buffer.from(row.key, 'base64')) : '';
+  const apiKey = decryptKey(row.key);
   return { ...publicRow(row), apiKey };
 }
 
@@ -263,15 +267,16 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
     if (!row) {
       // Only initialize a new model. A refetch must also preserve auto-detect and an empty selection.
       row = { id: randomUUID(), baseUrl, model, effortOverride: [...REASONING_EFFORTS] };
+      if (key) row.key = key;
       rows.push(row);
+    } else if (!isSiwc && row.key !== key && decryptKey(row.key) !== decryptKey(key)) {
+      throw new Error(`模型 ${model} 已使用此地址的另一套 API 凭据。本次添加未保存，请复用已有连接或先移除冲突模型。`);
     }
     // A size the service reports fills only an unset one, so a user's choice survives a refetch.
     const reported = contextTokensOf(details.contextTokens);
     if (reported && !row.contextTokens) row.contextTokens = reported;
     if (row.supportsImages === undefined && typeof details.supportsImages === 'boolean') row.supportsImages = details.supportsImages;
     if (isSiwc) row.authType = 'siwc';
-    if (key) row.key = key;
-    else delete row.key;
     const reasoningEfforts = normalizeReasoningEfforts(details.reasoningEfforts);
     if (reasoningEfforts.length) row.reasoningEfforts = reasoningEfforts;
     else delete row.reasoningEfforts;

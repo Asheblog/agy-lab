@@ -2,12 +2,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { createSiwcAuth, UNREADABLE_LOGIN } = require('./siwc.cjs');
+const { createSiwcAuth, UNREADABLE_LOGIN, waitForSiwcOperation } = require('./siwc.cjs');
 
-function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth }) {
+function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth, lock }) {
   const indexFile = path.join(directory, 'chatgpt-accounts.json');
   const instances = new Map();
   const accountFile = id => path.join(directory, id === 'default' ? 'chatgpt-siwc.json' : `chatgpt-siwc-${id}.json`);
+  const withIndex = (operation, signal) => lock ? lock(indexFile, operation, signal) : operation();
   function auth(id) {
     if (!instances.has(id)) instances.set(id, createAuth({ storageFile: accountFile(id), encryption }));
     return instances.get(id);
@@ -58,6 +59,16 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
     if (!index.ids.includes(id)) throw new Error('该 ChatGPT 账号已移除。');
     return auth(id);
   }
+  function withAccount(id, signal, operation) {
+    const initial = readIndex();
+    const current = requireAccount(initial, id);
+    if (!lock) return operation(current, initial);
+    return lock(accountFile(id), () => {
+      signal?.throwIfAborted();
+      const index = readIndex();
+      return operation(requireAccount(index, id), index);
+    }, signal);
+  }
   function list() {
     const index = readIndex();
     return index.ids.map(id => ({ id, active: index.active === id, ...statusOf(id) }));
@@ -72,15 +83,19 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
     const current = auth(id);
     try {
       await current.signIn(options);
-      const index = readIndex();
       const subject = current.getSubject();
-      if (index.ids.some(existing => ifReadable(() => auth(existing).getSubject()) === subject)) {
+      const added = await withIndex(() => {
+        const index = readIndex();
+        if (index.ids.some(existing => ifReadable(() => auth(existing).getSubject()) === subject)) return false;
+        index.ids.push(id);
+        if (index.active === null) index.active = id;
+        writeIndex(index);
+        return true;
+      });
+      if (!added) {
         await current.signOut();
         throw new Error('该 ChatGPT 账号已添加。请先在浏览器里切换到另一个 ChatGPT 账号，再添加。');
       }
-      index.ids.push(id);
-      if (index.active === null) index.active = id;
-      writeIndex(index);
     } catch (error) {
       discard(id);
       throw error;
@@ -88,28 +103,32 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
     return list();
   }
   async function signIn(id, options) {
-    await requireAccount(readIndex(), id).signIn(options);
+    await withAccount(id, options?.signal, current => current.signIn(options));
     return list();
   }
   function setActive(id) {
-    const index = readIndex();
-    requireAccount(index, id);
-    index.active = id;
-    writeIndex(index);
-    return list();
+    return withIndex(() => {
+      const index = readIndex();
+      requireAccount(index, id);
+      index.active = id;
+      writeIndex(index);
+      return list();
+    });
   }
   async function remove(id) {
-    const initial = readIndex();
-    const current = requireAccount(initial, id);
-    const result = isReadable(id) ? await current.signOut()
-      : { remoteRevoked: false, warning: '已移除本机记录；登录文件无法读取，未能撤销远端授权，请在 ChatGPT 设置中断开连接。' };
-    const index = fs.existsSync(indexFile) ? readIndex() : initial;
-    requireAccount(index, id);
-    discard(id);
-    index.ids = index.ids.filter(existing => existing !== id);
-    if (index.active === id) index.active = index.ids.find(isReadable) ?? index.ids[0] ?? null;
-    writeIndex(index);
-    return { accounts: list(), remoteRevoked: result.remoteRevoked, warning: result.warning };
+    return withAccount(id, undefined, async (current, initial) => {
+      const result = isReadable(id) ? await current.signOut()
+        : { remoteRevoked: false, warning: '已移除本机记录；登录文件无法读取，未能撤销远端授权，请在 ChatGPT 设置中断开连接。' };
+      const accounts = await withIndex(() => {
+        const index = fs.existsSync(indexFile) ? readIndex() : initial;
+        index.ids = index.ids.filter(existing => existing !== id);
+        if (index.active === id) index.active = index.ids.find(isReadable) ?? index.ids[0] ?? null;
+        writeIndex(index);
+        discard(id);
+        return list();
+      });
+      return { accounts, remoteRevoked: result.remoteRevoked, warning: result.warning };
+    });
   }
   function getActiveAccount() {
     let active;
@@ -123,14 +142,20 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
     if (active === null) throw new Error('请登录 ChatGPT。');
     return active;
   }
+  function tokenFor(id, signal) {
+    if (!lock) return auth(id).getAccessToken(signal);
+    signal?.throwIfAborted();
+    // A cancelled request must return immediately, while a rotation keeps its lock until written.
+    return waitForSiwcOperation(withAccount(id, signal, current => current.getAccessToken()), signal);
+  }
   async function getAccessToken(signal) {
-    return auth(requireActiveId()).getAccessToken(signal);
+    return tokenFor(requireActiveId(), signal);
   }
   async function getActiveCredentials(signal) {
     // Pin one index snapshot even if another process changes the active account mid-refresh.
     const accountId = requireActiveId();
     const email = statusOf(accountId).account?.email;
-    const accessToken = await auth(accountId).getAccessToken(signal);
+    const accessToken = await tokenFor(accountId, signal);
     return { accountId, email, accessToken };
   }
   return { list, add, signIn, setActive, remove, getAccessToken, getActiveAccount, getActiveCredentials };

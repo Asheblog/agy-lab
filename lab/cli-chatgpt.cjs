@@ -5,11 +5,11 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createSiwcAccounts } = require('./siwc-accounts.cjs');
-const { SIWC_ISSUER, createSiwcAuth, waitForSiwcOperation } = require('./siwc.cjs');
+const { SIWC_ISSUER } = require('./siwc.cjs');
 const { createKeyringEncryption } = require('./cli-keyring.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
 const {
-  CHATGPT_USAGE_URL, createChatgptQuotaStore, formatResetCountdown, formatTokensCompact,
+  CHATGPT_USAGE_URL, QUOTA_STORAGE_UNREADABLE, createChatgptQuotaStore, formatResetCountdown, formatTokensCompact,
 } = require('./chatgpt-quota.cjs');
 const { createCodexQuotaBridge } = require('./codex-quota-bridge.cjs');
 
@@ -28,39 +28,12 @@ function openUrl(href) {
   child.unref();
 }
 
-function createLockedAuth(options) {
-  const auth = createSiwcAuth(options);
-  const locked = (operation, signal) => withCliLock(options.storageFile, operation, signal);
-  return {
-    ...auth,
-    getAccessToken(signal) {
-      signal?.throwIfAborted();
-      // Refresh continues after a request is cancelled; its lock must remain held until
-      // the provider's response has been written, or another CLI can reuse the old token.
-      return waitForSiwcOperation(locked(() => {
-        signal?.throwIfAborted();
-        return auth.getAccessToken();
-      }, signal), signal);
-    },
-    signIn(settings = {}) {
-      settings.signal?.throwIfAborted();
-      return locked(() => {
-        settings.signal?.throwIfAborted();
-        return auth.signIn(settings);
-      }, settings.signal);
-    },
-    signOut() {
-      return locked(() => auth.signOut());
-    },
-  };
-}
-
 function createCliChatgpt(directory, {
   encryption = createKeyringEncryption(directory),
   openBrowser = openUrl,
   codexBridge,
 } = {}) {
-  const accounts = createSiwcAccounts({ directory: path.join(directory, 'chatgpt'), encryption, createAuth: createLockedAuth });
+  const accounts = createSiwcAccounts({ directory: path.join(directory, 'chatgpt'), encryption, lock: withCliLock });
   const quotaStore = createChatgptQuotaStore({ file: path.join(directory, 'chatgpt-quota.json'), lock: withCliLock });
   const bridge = codexBridge ?? createCodexQuotaBridge();
   // Surfaces the keychain's own error; siwc only reports that secure storage is unavailable.
@@ -122,13 +95,21 @@ function briefQuotaOf(summary) {
 
 function describe(accounts, quotaStore) {
   if (!accounts.length) return '尚未登录 ChatGPT。运行 agy-lab chatgpt login 添加账号。';
-  const summaries = quotaStore ? new Map(quotaStore.summarizeAll(accounts).map(item => [item.accountId, item])) : null;
-  return accounts.map((entry, index) => {
+  let summaries, storageError;
+  try {
+    if (quotaStore) summaries = new Map(quotaStore.summarizeAll(accounts).map(item => [item.accountId, item]));
+  } catch (error) {
+    if (error?.code !== QUOTA_STORAGE_UNREADABLE) throw error;
+    storageError = error.message;
+  }
+  const lines = accounts.map((entry, index) => {
     const { id, active, status, sharing, account } = entry;
     const name = account?.email ?? account?.name ?? '未知账号';
     const quota = briefQuotaOf(summaries?.get(id));
     return [`${active ? '*' : ' '} ${index + 1}`, name, stateOf(status, sharing), quota].filter(Boolean).join('\t');
-  }).join('\n');
+  });
+  if (storageError) lines.push(storageError);
+  return lines.join('\n');
 }
 
 function describeQuota(accounts, quotaStore, { snapshot, status }, localOnly) {
@@ -195,7 +176,8 @@ async function runChatgptCommand(args, chatgpt, print = console.log) {
   if (action === 'list' && target === undefined) return print(describe(accounts.list(), quotaStore));
   if (action === 'quota' && (target === undefined || target === '--local' || target === '--refresh')) {
     const list = accounts.list();
-    const localOnly = target === '--local' || process.env.AGY_LAB_DISABLE_CODEX_QUOTA === '1';
+    const localOnly = target === '--local' || process.env.AGY_LAB_DISABLE_CODEX_QUOTA === '1' ||
+      !quotaStore.getSettings().codexBridgeEnabled;
     const codex = localOnly || !list.some(item => item.status === 'connected' && item.sharing)
       ? { snapshot: null, status: 'disabled' }
       : await bridge.read({ force: target === '--refresh' });
@@ -207,11 +189,16 @@ async function runChatgptCommand(args, chatgpt, print = console.log) {
       : signal => accounts.signIn(pick(accounts.list(), target), { signal, openBrowser, reconsent: true });
     return print(describe(await withInterrupt(signIn), quotaStore));
   }
-  if (action === 'use' && target !== undefined) return print(describe(accounts.setActive(pick(accounts.list(), target)), quotaStore));
+  if (action === 'use' && target !== undefined) return print(describe(await accounts.setActive(pick(accounts.list(), target)), quotaStore));
   if (action === 'logout' && target !== undefined) {
     const id = pick(accounts.list(), target);
     const { accounts: remaining, warning } = await accounts.remove(id);
-    await quotaStore?.removeAccount(id);
+    try {
+      await quotaStore?.removeAccount(id);
+    } catch (error) {
+      if (error?.code !== QUOTA_STORAGE_UNREADABLE) throw error;
+      process.stderr.write(`${error.message}\n`);
+    }
     if (warning) process.stderr.write(warning + '\n');
     return print(describe(remaining, quotaStore));
   }

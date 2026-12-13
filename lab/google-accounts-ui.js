@@ -102,22 +102,14 @@ const backupInput = $('googleBackupText');
 const backupRows = $('googleBackupRows');
 const backupStatus = $('googleBackupStatus');
 let fileContents = '';
-let backupPreview = [];
-let previewText = '';
-let previewTimer;
-let previewVersion = 0;
+const backup = globalThis.__agyLabUi.createGoogleImportPreview(api, renderBackupRows);
 
 function resetBackup() {
-  previewVersion++;
-  clearTimeout(previewTimer);
+  backup.invalidate();
   fileContents = '';
   backupInput.value = '';
   backupInput.placeholder = '粘贴 Refresh Token、Cockpit 导出的账号 JSON，或选择文件';
   $('googleBackupFile').value = '';
-  backupRows.replaceChildren();
-  backupPreview = [];
-  previewText = '';
-  backupStatus.textContent = '';
 }
 function showBackup(open) {
   resetBackup();
@@ -126,14 +118,13 @@ function showBackup(open) {
   (open ? backupInput : $('googleImportOpen')).focus();
 }
 function renderBackupRows(rows) {
-  backupPreview = rows;
   backupRows.replaceChildren(...rows.map((row, index) => {
     const label = document.createElement('label');
     label.className = 'check import-row' + (row.error ? ' error' : '');
     const box = document.createElement('input');
     box.type = 'checkbox';
     box.value = String(index);
-    box.checked = !row.error;
+    box.checked = rows.length === 1 && !row.error;
     box.disabled = Boolean(row.error);
     const name = document.createElement('span');
     name.className = 'grow';
@@ -148,34 +139,13 @@ function renderBackupRows(rows) {
     ? rows[0].error
     : rows.length > 1 ? '选择要导入的账号，再点「验证并导入」。' : '';
 }
-async function previewBackup() {
-  const text = fileContents || backupInput.value;
-  const version = ++previewVersion;
-  if (!text.trim()) {
-    backupRows.replaceChildren();
-    backupPreview = [];
-    previewText = '';
-    backupStatus.textContent = '';
-    return;
-  }
-  let rows;
-  try { rows = await api.googleBackupPreview(text); }
-  catch (error) { rows = [{ error: cleanError(error) }]; }
-  if (version !== previewVersion) return;
-  previewText = text;
-  renderBackupRows(rows);
-}
-function schedulePreview() {
-  clearTimeout(previewTimer);
-  previewTimer = setTimeout(() => { if (!busy) void previewBackup(); }, 250);
-}
 $('googleImportOpen').onclick = () => showBackup($('googleImport').hidden);
 $('googleBackupCancel').onclick = () => showBackup(false);
 backupInput.oninput = () => {
   fileContents = '';
   $('googleBackupFile').value = '';
   backupInput.placeholder = '粘贴 Refresh Token、Cockpit 导出的账号 JSON，或选择文件';
-  schedulePreview();
+  backup.schedule(backupInput.value);
 };
 $('googleBackupChoose').onclick = () => $('googleBackupFile').click();
 $('googleBackupFile').onchange = () => runBusy('正在读取文件…', async () => {
@@ -187,17 +157,18 @@ $('googleBackupFile').onchange = () => runBusy('正在读取文件…', async ()
   } else {
     fileContents = await file.text();
     backupInput.placeholder = file.name;
-    await previewBackup();
+    await backup.preview(fileContents);
   }
   $('status').textContent = '';
 });
-$('googleBackupSubmit').onclick = () => runBusy('正在向 Google 验证账号…', async () => {
+$('googleBackupSubmit').onclick = () => runBusy('', async () => {
   const text = fileContents || backupInput.value;
   if (!text.trim()) {
     backupStatus.textContent = '请粘贴 Refresh Token、账号 JSON 或选择文件。';
     return;
   }
-  if (!backupPreview.length || previewText !== text) await previewBackup();
+  const backupPreview = await backup.forSubmit(text);
+  if (!backupPreview?.length) return;
   if (backupPreview.every(row => row.error)) {
     backupStatus.textContent = backupPreview[0].error;
     return;
@@ -208,6 +179,7 @@ $('googleBackupSubmit').onclick = () => runBusy('正在向 Google 验证账号�
     return;
   }
   const indexes = selectedBoxes.map(box => Number(box.value));
+  $('status').textContent = '正在向 Google 验证账号…';
   const result = await api.googleBackupImport(text, indexes);
   renderGoogleAccounts({ supported: true, accounts: result.accounts, importAvailable: result.importAvailable });
   const results = new Map(result.results.map(item => [item.index, item]));

@@ -197,6 +197,30 @@ test('adds discovered models with an existing connection credential', context =>
   assert.throws(() => connections.setImageSupport(same.id, 'yes'), /图片支持设置无效/);
 });
 
+test('refreshing the same API model preserves credentials and rejects any conflicting batch', context => {
+  const { connections, directory, electron } = desktopConnections(context);
+  let nonce = 0;
+  electron.safeStorage.encryptString = value => Buffer.from(`${++nonce}:${value}`);
+  electron.safeStorage.decryptString = value => value.toString().split(':')[1];
+  const baseUrl = 'https://example.test/v1';
+  const [existing] = connections.saveDiscoveredModels({ baseUrl, apiKey: 'original', models: [{ id: 'gpt' }] });
+  const file = path.join(directory, 'model-connections.json');
+  const original = fs.readFileSync(file, 'utf8');
+
+  for (const apiKey of ['different', '']) {
+    assert.throws(() => connections.saveDiscoveredModels({ baseUrl, apiKey, models: [{ id: 'other' }, { id: 'gpt' }] }),
+      /另一套 API 凭据/);
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+  }
+  const [refreshed] = connections.saveDiscoveredModels({
+    baseUrl, apiKey: 'original', models: [{ id: 'gpt', supportsImages: true }],
+  });
+  assert.equal(refreshed.id, existing.id);
+  assert.equal(refreshed.supportsImages, true);
+  assert.equal(connections.getConnection(existing.id).apiKey, 'original');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))[0].key, JSON.parse(original)[0].key);
+});
+
 test('keeps SIWC and API key connections separate for the same model', async context => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-siwc-connections-'));
   context.after(() => fs.rmSync(directory, { recursive: true, force: true }));

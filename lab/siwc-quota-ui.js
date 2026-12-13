@@ -141,13 +141,13 @@
       usageBtn.disabled = typeof busy === 'boolean' && busy;
     }
     if (bar) bar.hidden = !hasAccounts;
-    if (box && latestSnapshot) {
-      box.checked = latestSnapshot.bridgeEnabled !== false;
-      box.disabled = isBusy();
+    if (box) {
+      box.checked = Boolean(latestSnapshot && latestSnapshot.bridgeEnabled !== false);
+      box.disabled = isBusy() || !latestSnapshot || Boolean(latestSnapshot.storageError);
     }
     if (note) {
       const status = latestSnapshot?.bridgeStatus;
-      note.textContent = latestSnapshot?.bridgeEnabled ? (BRIDGE_NOTES[status] || '') : '';
+      note.textContent = latestSnapshot?.storageError || (latestSnapshot?.bridgeEnabled ? BRIDGE_NOTES[status] : '') || '';
     }
   }
 
@@ -213,7 +213,7 @@
     decorateAccounts();
     try {
       quotaState.accept(await quotaApi.siwcQuota(force));
-    } catch { /* Preserve previous quota state on transient errors. */ }
+    } catch (error) { if (force) reportError(error); }
     finally {
       refreshing = false;
       decorateAccounts();
@@ -226,10 +226,11 @@
     if (!quotaApi?.siwcSetCodexBridge) return;
     const enabled = Boolean(event.target.checked);
     refreshing = true;
+    byId('status').textContent = '';
     decorateAccounts();
     void quotaApi.siwcSetCodexBridge(enabled)
       .then(quotaState.accept)
-      .catch(() => {})
+      .catch(reportError)
       .finally(() => { refreshing = false; decorateAccounts(); });
   });
 
@@ -237,6 +238,10 @@
     decorateAccounts,
     refreshQuota,
     isRefreshing: () => refreshing,
+    canSetBridge: () => {
+      const snapshot = quotaState.read();
+      return Boolean(snapshot && !snapshot.storageError);
+    },
   };
 
   quotaApi?.onSiwcQuotaChange?.(snapshot => {

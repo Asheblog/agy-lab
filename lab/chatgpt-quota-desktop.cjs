@@ -3,7 +3,7 @@
 // Desktop coordinator for ChatGPT subscription quota: merges local SIWC stats with an
 // optional read-only local Codex CLI bridge and notifies Connections UI & Powertools.
 const path = require('node:path');
-const { CHATGPT_USAGE_URL, createChatgptQuotaStore, normalizeEmail } = require('./chatgpt-quota.cjs');
+const { CHATGPT_USAGE_URL, QUOTA_STORAGE_UNREADABLE, createChatgptQuotaStore, normalizeEmail } = require('./chatgpt-quota.cjs');
 const { createChatgptQuotaOAuth } = require('./chatgpt-quota-oauth.cjs');
 const { createCodexQuotaBridge } = require('./codex-quota-bridge.cjs');
 const siwcAccounts = require('./siwc-desktop.cjs');
@@ -62,14 +62,32 @@ function createDesktopChatgptQuota({
     try { return listAccounts(); } catch { return []; }
   }
 
+  function storageFailure(accounts, oauthData, error) {
+    if (error?.code !== QUOTA_STORAGE_UNREADABLE) throw error;
+    const bridgeStatus = 'storage_error';
+    return {
+      bridgeEnabled: false,
+      bridgeStatus,
+      storageError: error.message,
+      usageUrl: CHATGPT_USAGE_URL,
+      accounts: store.summarizeAll(accounts, null, undefined, oauthData, { bridgeStatus, storageUnavailable: true }),
+    };
+  }
+
   function buildSnapshot(accounts, { snapshot, status }, bridgeEnabled, oauthData = null) {
     const bridgeStatus = bridgeEnabled ? status : 'disabled';
     const codexSnapshot = bridgeEnabled && status === 'ready' ? snapshot : null;
+    let summaries;
+    try {
+      summaries = store.summarizeAll(accounts, codexSnapshot, undefined, oauthData, { bridgeStatus });
+    } catch (error) {
+      return storageFailure(accounts, oauthData, error);
+    }
     return {
       bridgeEnabled,
       bridgeStatus,
       usageUrl: CHATGPT_USAGE_URL,
-      accounts: store.summarizeAll(accounts, codexSnapshot, undefined, oauthData, { bridgeStatus }),
+      accounts: summaries,
     };
   }
 
@@ -97,7 +115,10 @@ function createDesktopChatgptQuota({
     const clearAllCodex = bridgeEnabled && BRIDGE_CLEAR_STATUSES.has(result?.status);
     try {
       store.syncCachedQuotas({ save, clearAccountWham, clearAllCodex });
-    } catch { /* Cache persistence is best-effort. */ }
+    } catch (error) {
+      if (error?.code === QUOTA_STORAGE_UNREADABLE) return error;
+      // Remote quota results can still be used if their cache could not be written.
+    }
   }
 
   function buildOverviewQuota(snapshotData) {
@@ -120,6 +141,7 @@ function createDesktopChatgptQuota({
       localUsage: active.localUsage,
       bridgeEnabled: snapshotData.bridgeEnabled,
       bridgeStatus: snapshotData.bridgeStatus,
+      ...(snapshotData.storageError && { storageError: snapshotData.storageError }),
       usageUrl: CHATGPT_USAGE_URL,
     };
   }
@@ -139,10 +161,14 @@ function createDesktopChatgptQuota({
   }
 
   function peekSnapshot({ publish = false, accounts = safeAccounts() } = {}) {
-    const { codexBridgeEnabled } = store.getSettings();
-    const peeked = codexBridgeEnabled ? bridge.peek() : { snapshot: null, status: 'disabled' };
     const oauthData = quotaOAuth && accounts.length ? quotaOAuth.peekAll(accounts.map(item => item.id)) : null;
-    return finishSnapshot(buildSnapshot(accounts, peeked, codexBridgeEnabled, oauthData), { publish });
+    try {
+      const { codexBridgeEnabled } = store.getSettings();
+      const peeked = codexBridgeEnabled ? bridge.peek() : { snapshot: null, status: 'disabled' };
+      return finishSnapshot(buildSnapshot(accounts, peeked, codexBridgeEnabled, oauthData), { publish });
+    } catch (error) {
+      return finishSnapshot(storageFailure(accounts, oauthData, error), { publish });
+    }
   }
 
   async function getSnapshot({ force = false } = {}) {
@@ -151,13 +177,22 @@ function createDesktopChatgptQuota({
     const connectedIds = accounts.filter(item => item.status === 'connected' && item.sharing).map(item => item.id);
     const oauthData = quotaOAuth && connectedIds.length ? await quotaOAuth.fetchAll(connectedIds, { force }) : null;
     if (refresh !== latestRefresh) return peekSnapshot();
-    const { bridgeEnabled, result } = await readBridge(accounts, force, oauthData);
+    let bridgeResult;
+    try {
+      bridgeResult = await readBridge(accounts, force, oauthData);
+    } catch (error) {
+      if (refresh !== latestRefresh) return peekSnapshot();
+      return finishSnapshot(storageFailure(safeAccounts(), oauthData, error), { publish: true });
+    }
     if (refresh !== latestRefresh) return peekSnapshot();
     // An account may change on disk before its asynchronous command can notify us.
     const current = safeAccounts();
     if (accountStateKey(current) !== accountStateKey(accounts)) return peekSnapshot({ accounts: current });
-    persistSnapshots(current, oauthData, result, bridgeEnabled);
-    return finishSnapshot(buildSnapshot(current, result, bridgeEnabled, oauthData), { publish: true });
+    const { bridgeEnabled, result } = bridgeResult;
+    const storageError = persistSnapshots(current, oauthData, result, bridgeEnabled);
+    const snapshot = storageError ? storageFailure(current, oauthData, storageError)
+      : buildSnapshot(current, result, bridgeEnabled, oauthData);
+    return finishSnapshot(snapshot, { publish: true });
   }
 
   async function getOverviewQuota(options) {
@@ -165,7 +200,15 @@ function createDesktopChatgptQuota({
   }
 
   async function setCodexBridgeEnabled(enabled) {
-    store.setCodexBridgeEnabled(enabled);
+    try {
+      store.setCodexBridgeEnabled(enabled);
+    } catch (error) {
+      if (error?.code === QUOTA_STORAGE_UNREADABLE) {
+        invalidate({ clearBridge: true });
+        finishSnapshot(storageFailure(safeAccounts(), null, error), { publish: true });
+      }
+      throw error;
+    }
     invalidate({ clearBridge: !enabled });
     const current = peekSnapshot({ publish: true });
     return enabled ? getSnapshot({ force: true }) : current;
@@ -215,7 +258,13 @@ function createDesktopChatgptQuota({
     const accounts = safeAccounts();
     const account = accounts.find(item => event?.accountId ? item.id === event.accountId : item.active);
     if (!account) return;
-    store.recordGeneration({ ...event, accountId: account.id });
+    try {
+      store.recordGeneration({ ...event, accountId: account.id });
+    } catch (error) {
+      invalidate({ clearBridge: true });
+      finishSnapshot(storageFailure(accounts, null, error), { publish: true });
+      return;
+    }
     refreshInBackground(peekSnapshot({ publish: true, accounts }));
   }
 
