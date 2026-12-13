@@ -342,3 +342,22 @@ test('desktop handoff drops standalone Gemini signatures without losing text or 
   assert.equal(result.tool_call_id, 'phase');
   assert.ok(!JSON.stringify(calls[0]).includes(thoughtSignature));
 });
+
+for (const desktop of [false, true]) {
+  test(`${desktop ? 'Desktop' : 'CLI'} loopback Gemini capability cannot authorize a Google web search`, async t => {
+    const { calls, url, token } = await fixture(t, { desktop });
+    const endpoint = url + '/v1beta/models/gemini-3.1-flash-lite:generateContent';
+    const send = (key, tool) => fetch(endpoint, {
+      method: 'POST', headers: { 'x-goog-api-key': key },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'private query' }] }], tools: [tool] }),
+    });
+    assert.equal((await send('wrong-key', { googleSearch: {} })).status, 401);
+    assert.equal((await send(token, { other: {} })).status, 404);
+    const response = await send(token, { googleSearch: {} });
+    assert.equal(response.status, 400);
+    const { error } = await response.json();
+    assert.match(error.message, /^AGY_LAB_SEARCH_REQUIRES_GOOGLE /);
+    assert.doesNotMatch(error.message, /private query/);
+    assert.equal(calls.length, 0);
+  });
+}

@@ -5,6 +5,7 @@
 // and usage. It never receives header values or the cache observer's private fingerprints.
 const { randomUUID } = require('node:crypto');
 const { createNativeCacheObserver } = require('./native-cache-observer.cjs');
+const { createNativeWebSearch } = require('./native-web-search.cjs');
 const http = require('node:http');
 const { createProxyRequestPool } = require('./proxy-transport.cjs');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
@@ -67,23 +68,28 @@ function collectResponse(incoming, inventory, request, observation) {
   });
 }
 
-async function fetchExperimentCatalogue({ upstream, transport, inventory }, request, response, value) {
+async function fetchExperimentCatalogue(context, request, response, value) {
   const project = value?.project || value?.metadata?.duetProject;
   if (typeof project !== 'string' || !project) {
     throw Object.assign(new Error('Missing Cloud Code project'), { code: 'CLOUD_CATALOGUE_PROJECT_MISSING' });
   }
 
-  const target = new URL(CATALOGUE_PATH, upstream);
-  const body = JSON.stringify({ project });
+  return postCloudJson(context, request.rawHeaders, response, CATALOGUE_PATH, { project });
+}
+
+async function postCloudJson({ upstream, transport, inventory }, rawHeaders, response, pathname, value) {
+  if (response.destroyed) throw new DOMException('Client disconnected', 'AbortError');
+  const target = new URL(pathname, upstream);
+  const body = JSON.stringify(value);
   const headers = [
     'Host', target.host,
-    ...forwardedHeaders(request.rawHeaders, ['content-type', 'content-encoding', 'content-length', 'x-goog-request-params']),
+    ...forwardedHeaders(rawHeaders, ['content-type', 'content-encoding', 'content-length', 'x-goog-request-params']),
     'Content-Type', 'application/json', 'Content-Length', String(Buffer.byteLength(body)),
   ];
   const controller = new AbortController();
   const abort = () => controller.abort();
   response.once('close', abort);
-  const deadline = AbortSignal.timeout(CATALOGUE_TIMEOUT_MS);
+  const deadline = AbortSignal.timeout(pathname === CATALOGUE_PATH ? CATALOGUE_TIMEOUT_MS : 30_000);
   const signal = AbortSignal.any([controller.signal, deadline]);
   let status = 'upstream-error';
   try {
@@ -96,7 +102,7 @@ async function fetchExperimentCatalogue({ upstream, transport, inventory }, requ
     status = incoming.statusCode;
     if (status !== 200) {
       incoming.destroy();
-      throw Object.assign(new Error('Unexpected Cloud Code catalogue status'), { statusCode: status });
+      throw Object.assign(new Error('Unexpected Cloud Code response status'), { statusCode: status });
     }
     const original = await readBody(incoming);
     return JSON.parse(decodeBody(original, incoming.headers['content-encoding'], MAX_BODY).toString('utf8'));
@@ -105,7 +111,8 @@ async function fetchExperimentCatalogue({ upstream, transport, inventory }, requ
     throw error;
   } finally {
     response.off('close', abort);
-    inventory.record({ method: 'POST', url: CATALOGUE_PATH, status });
+    inventory.record({ method: 'POST', url: pathname, model: value.model, status,
+      webSearchRecovery: value.requestType === 'web_search' });
   }
 }
 
@@ -348,6 +355,7 @@ async function startCloudProxy({
   const observe = observeNativeCache ? createNativeCacheObserver() : undefined;
   const transport = createProxyRequestPool({ resolveProxy, allowLoopback });
   const context = { upstream: upstreamUrl, transport, inventory };
+  const bindWebSearch = createNativeWebSearch();
   const externalGenerations = new Map();
   const geminiHandler = external?.gemini?.handler(inventory);
   const activeUploads = new Map();
@@ -385,12 +393,20 @@ async function startCloudProxy({
     return true;
   }
 
-  async function serveExternal(method, url, model, value, response) {
+  async function serveExternal(request, url, model, value, response) {
     inventory.outline(url, value.request?.contents);
-    const result = await external.handle(value, response);
+    const { authorization } = request.headers;
+    const webSearch = bindWebSearch(value, authorization, (pathname, payload) => {
+      const headers = ['Authorization', authorization, 'Accept', 'application/json'];
+      for (const key of ['user-agent', 'x-goog-api-client']) {
+        if (request.headers[key]) headers.push(key, request.headers[key]);
+      }
+      return postCloudJson(context, headers, response, pathname, payload);
+    });
+    const result = await external.handle(value, response, { webSearch });
     if (result) inventory.externalCall(url, { ...result, model });
     const aborted = result?.cancelled || (response.destroyed && !response.writableFinished);
-    inventory.record({ method, url, model, status: aborted ? 'aborted' : response.statusCode });
+    inventory.record({ method: request.method, url, model, status: aborted ? 'aborted' : response.statusCode });
   }
 
   async function routeGeneration(request, response, pathname) {
@@ -460,7 +476,7 @@ async function startCloudProxy({
     if (isExternal) {
       // External generations never reach Google and are listed apart from Google traffic.
       const envelope = value.model === model ? value : { ...value, model };
-      const generation = serveExternal(request.method, '/agy-lab-external' + pathname, model, envelope, response);
+      const generation = serveExternal(request, '/agy-lab-external' + pathname, model, envelope, response);
       externalGenerations.set(response, generation);
       try {
         await generation;

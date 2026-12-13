@@ -3,10 +3,12 @@
 const { timingSafeEqual } = require('node:crypto');
 const { readBody, MAX_REQUEST_BODY } = require('./http-body.cjs');
 const { geminiConversationId } = require('./gemini-session.cjs');
+const { SEARCH_REQUIRES_GOOGLE } = require('./native-web-search.cjs');
 const { resolveVariant, variantsFor } = require('./native-models.cjs');
 const { CLI_SIGNATURE_PREFIX, PLACEHOLDER_SIGNATURE } = require('./native-signatures.cjs');
 
 const GEMINI_VERSION_PREFIX = /^\/v1(?:alpha|beta)?\//;
+const SEARCH_PATH = /^\/v1(?:alpha|beta)?\/models\/gemini-[a-z0-9.-]+:generateContent$/;
 const STREAM_PATH = new RegExp(String.raw`${GEMINI_VERSION_PREFIX.source}models/(?:(?:127\.0\.0\.1|localhost)(?::\d+)?/models/)?(agy-ext-[a-z0-9-]+):streamGenerateContent$`);
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const MAX_UINT64 = 2n ** 64n - 1n;
@@ -127,6 +129,21 @@ function createGeminiRestHandler({
       response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify({ models }));
       return;
+    }
+
+    // This API key only authenticates the loopback client. Never use a saved
+    // Google login on its behalf. A signed-in agent can recover the tool call
+    // on its own Cloud Code turn, using that request's identity and project.
+    if (request.method === 'POST' && SEARCH_PATH.test(request.url)) {
+      const generation = await readGeneration(request, response, maxRequestBody, desktop);
+      if (!generation) return;
+      const tools = generation.tools;
+      if (Array.isArray(tools) && tools.length === 1 && isObject(tools[0]?.googleSearch)) {
+        observed.url = '/agy-lab-local/web-search';
+        const hint = desktop ? 'WebSearch 需要当前会话使用 Google 账号。'
+          : '当前 CLI 处于 local 模式。请运行 agy-lab mode google 后重新启动会话，可继续选择 GPT。';
+        return reply(response, 400, SEARCH_REQUIRES_GOOGLE + ' ' + hint);
+      }
     }
 
     const match = request.method === 'POST' && STREAM_PATH.exec(pathname);

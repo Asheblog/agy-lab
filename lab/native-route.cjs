@@ -198,7 +198,7 @@ function createNativeRoute({
   }
 
   // Resolves with the provider's token usage and the shape of the cacheable prefix, for diagnosis.
-  async function handle(envelope, response, { geminiRest = false, cacheSessionId, cliReferences = geminiRest } = {}) {
+  async function handle(envelope, response, { geminiRest = false, cacheSessionId, cliReferences = geminiRest, webSearch } = {}) {
     if (response.destroyed || response.writableEnded || response.socket?.destroyed) return;
     const controller = new AbortController();
     response.on('close', () => {
@@ -221,6 +221,7 @@ function createNativeRoute({
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
     const connectionId = connectionScope(connection);
+    const search = webSearch?.(connectionId);
     const executor = variant.orchestratorExec && executorWindows;
     const cacheScope = executor ? `executor:${connectionId}` : connectionId;
     const stabilityId = cliReferences ? `cli:${connectionId}` : cacheScope;
@@ -231,6 +232,9 @@ function createNativeRoute({
       signatureContext = await signatures.track({
         connectionId, sessionId: cliReferences ? original.sessionId : sessionId, cliReferences,
       }, original.contents);
+      // Restore call IDs against the native history before repairing the provider copy.
+      if (search) await search.recover(original.contents);
+      if (controller.signal.aborted) return;
       prepared = await cacheFor(connection, original, variant.effort, stability,
         { connectionId: cacheScope, stabilityId, sessionId }, envelope.requestType);
     } catch (error) {
@@ -271,6 +275,7 @@ function createNativeRoute({
       for (const candidate of chunk.candidates || []) {
         const parts = candidate.content?.parts || [];
         await signatureContext.conceal(parts);
+        search?.emitted(parts);
         if (geminiRest) {
           for (const part of parts) {
             if (part.thoughtSignature) part.thoughtSignature = Buffer.from(part.thoughtSignature).toString('base64');
