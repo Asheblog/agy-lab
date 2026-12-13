@@ -178,7 +178,7 @@ function setMode(data, args, googleLogin) {
   }
   if (args.length !== 1 || !['google', 'local'].includes(args[0])) throw new Error(MODE_HINT);
   if (args[0] === 'google' && !googleLogin) {
-    throw new Error('此构建不支持 Google 登录。请用官方 agy 1.5.16、1.5.25、1.5.26 或 1.5.27 的 macOS Apple Silicon、Windows x64 / ARM64、Linux x64（glibc）或 Linux ARM64（glibc / musl）版本重新构建。');
+    throw new Error('此构建不支持 Google 登录。请按安装包内 INSTALL-CLI.txt 列出的官方 agy 版本重新构建。支持 macOS Apple Silicon、Windows x64 / ARM64、Linux x64（glibc）和 Linux ARM64（glibc / musl）。');
   }
   fs.mkdirSync(data, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(data, MODE_FILE), JSON.stringify({ mode: args[0] }) + '\n', { mode: 0o600 });

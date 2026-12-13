@@ -264,7 +264,7 @@ fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', 
   assert.match(remote.text, /SPLIT_OK/);
   assert.deepEqual(calls.at(-1), { model: 'fixture', auth: 'Bearer local-only-test' });
   fs.writeFileSync(path.join(product, 'install.json'), JSON.stringify({ googleLogin: false }));
-  await assert.rejects(cli('mode', 'google'), /不支持 Google 登录/);
+  await assert.rejects(cli('mode', 'google'), /不支持 Google 登录.*INSTALL-CLI\.txt/);
 });
 
 test('holds local service messages until the CLI exits and cleans up after a hangup', {
