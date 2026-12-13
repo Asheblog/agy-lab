@@ -9,7 +9,7 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { Readable } = require('node:stream');
 const { setImmediate: nextTurn } = require('node:timers/promises');
-const { createGzip } = require('node:zlib');
+const { createGzip, gzipSync, brotliCompressSync, deflateSync } = require('node:zlib');
 const { expectProbe, startCloudProxy } = require('../lab/cloud-proxy.cjs');
 
 async function listen(server) {
@@ -317,28 +317,113 @@ test('never starts an external generation when the client disconnects during a s
   assert.deepEqual(fs.readdirSync(spoolDir), []);
 });
 
-test('streams non-JSON and compressed generation requests directly to Google without spooling', async context => {
+test('classifies compressed Google and external generations and keeps Google bytes unchanged', async context => {
   const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-direct-'));
   context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
   const handle = context.mock.fn((_value, response) => response.end('external'));
   const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), {
-    matches: () => true, handle,
-  }, { maxRequestBody: 512, maxInMemoryRequestBody: 128, spoolDir });
+    matches: model => model === 'agy-ext-test', handle,
+  }, { maxRequestBody: 1024, maxInMemoryRequestBody: 32, spoolDir });
   const endpoint = '/v1internal:streamGenerateContent';
 
-  const rawBody = Buffer.alloc(2048, 0x5a);
-  const nonJson = await fetch(proxy.url + endpoint, { method: 'POST', body: rawBody });
-  assert.equal(nonJson.status, 200);
-  assert.deepEqual(received[0].body, rawBody);
+  for (const [encoding, compress] of [['gzip', gzipSync], ['br', brotliCompressSync], ['deflate', deflateSync]]) {
+    const headers = { 'content-type': 'application/json', 'content-encoding': encoding };
+    const googleBytes = compress(JSON.stringify({ request: { model: 'gemini-a', contents: ['g'.repeat(256)] } }));
+    const google = await fetch(proxy.url + endpoint, { method: 'POST', headers, body: googleBytes });
+    assert.equal(await google.text(), 'upstream');
+    assert.deepEqual(received.at(-1).body, googleBytes);
+    assert.equal(received.at(-1).headers['content-encoding'], encoding);
 
-  const gzBody = Buffer.alloc(2048, 0x1f);
-  const compressed = await fetch(proxy.url + endpoint, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' }, body: gzBody,
-  });
-  assert.equal(compressed.status, 200);
-  assert.deepEqual(received[1].body, gzBody);
+    const external = { model: 'agy-ext-test', request: { contents: [{ role: 'user', parts: [{ text: 'synthetic' }] }] } };
+    const response = await fetch(proxy.url + endpoint, { method: 'POST', headers, body: compress(JSON.stringify(external)) });
+    assert.equal(await response.text(), 'external');
+    assert.deepEqual(handle.mock.calls.at(-1).arguments[0], external);
+  }
+  assert.equal(received.length, 3);
+  assert.equal(handle.mock.callCount(), 3);
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+});
+
+test('rejects unsupported, corrupt, incomplete and over-limit compressed generations locally', async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-compressed-reject-'));
+  context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
+  const handle = context.mock.fn((_value, response) => response.end('external'));
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), {
+    matches: model => model === 'agy-ext-test', handle,
+  }, { maxRequestBody: 1024, maxInMemoryRequestBody: 32, spoolDir });
+  const url = proxy.url + '/v1internal:streamGenerateContent';
+  const valid = gzipSync('{"model":"gemini-a"}');
+  const oversized = gzipSync(JSON.stringify({ model: 'gemini-a', request: { contents: ['a'.repeat(2048)] } }));
+  for (const [body, encoding, type, status] of [
+    [valid, 'custom', 'application/json', 415],
+    [valid, 'gzip', 'application/octet-stream', 415],
+    [Buffer.from('invalid gzip'), 'gzip', 'application/json', 400],
+    [valid.subarray(0, -2), 'gzip', 'application/json', 400],
+    [gzipSync('{"request":{}}'), 'gzip', 'application/json', 400],
+    [oversized, 'gzip', 'application/json', 413],
+    [Buffer.alloc(2048), 'gzip', 'application/json', 413],
+  ]) {
+    const response = await fetch(url, { method: 'POST', headers: { 'content-type': type, 'content-encoding': encoding }, body });
+    assert.equal(response.status, status);
+    assert.equal((await response.json()).error.code, status);
+  }
+  assert.equal(received.length, 0);
   assert.equal(handle.mock.callCount(), 0);
   assert.deepEqual(fs.readdirSync(spoolDir), []);
+});
+
+test('rejects an invalid compressed upload before its client finishes sending', { timeout: 5000 }, async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-invalid-upload-'));
+  context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), {
+    matches: () => false,
+  }, { maxRequestBody: 4096, maxInMemoryRequestBody: 32, spoolDir });
+  const request = http.request(proxy.url + '/v1internal:streamGenerateContent', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', 'content-length': '2048' },
+  });
+  context.after(() => request.destroy());
+  const ready = once(request, 'response');
+  request.write(Buffer.alloc(64));
+  const [response] = await ready;
+  for await (const _chunk of response) { /* Drain the local error. */ }
+  assert.equal(response.statusCode, 400);
+  assert.equal(received.length, 0);
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+});
+
+test('proxy close releases compressed request spools during an unfinished upload', { timeout: 5000 }, async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-close-compressed-'));
+  context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
+  const ready = Promise.withResolvers();
+  const active = new Set();
+  const open = fs.promises.open.bind(fs.promises);
+  context.mock.method(fs.promises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (path.dirname(file) === spoolDir) {
+      active.add(handle);
+      const close = handle.close.bind(handle);
+      context.mock.method(handle, 'close', async () => {
+        await close();
+        active.delete(handle);
+      });
+      ready.resolve();
+    }
+    return handle;
+  });
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), {
+    matches: () => false,
+  }, { maxRequestBody: 4096, maxInMemoryRequestBody: 32, spoolDir });
+  const request = http.request(proxy.url + '/v1internal:streamGenerateContent', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', 'content-length': '2048' },
+  });
+  request.on('error', () => {});
+  context.after(() => request.destroy());
+  request.write(gzipSync('{"model":"gemini-a"}').subarray(0, 24));
+  await ready.promise;
+  await proxy.close();
+  assert.equal(active.size, 0);
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+  assert.equal(received.length, 0);
 });
 
 test('cleans up spooled Google uploads on interrupted upload, early upstream rejection, and proxy close', { timeout: 5000 }, async context => {

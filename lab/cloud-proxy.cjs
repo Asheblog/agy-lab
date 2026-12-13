@@ -10,6 +10,7 @@ const { createProxyRequestPool } = require('./proxy-transport.cjs');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
 const { readBody, MAX_BODY, MAX_REQUEST_BODY, WSL_GENERATION_CONNECTION } = require('./http-body.cjs');
 const { DEFAULT_SPOOL_THRESHOLD, readGenerationBody, reportSpoolCleanupError } = require('./generation-body.cjs');
+const { readCompressedGeneration } = require('./compressed-generation.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
@@ -42,11 +43,6 @@ function jsonBody(body, contentType) {
   } catch {
     return undefined;
   }
-}
-
-function hasContentEncoding(request) {
-  const encoding = request.headers['content-encoding'];
-  return typeof encoding === 'string' && encoding.trim() !== '' && encoding.trim().toLowerCase() !== 'identity';
 }
 
 function isWslUpload(request) {
@@ -209,7 +205,7 @@ async function forward({ upstream, transport, inventory }, request, response, { 
   const streaming = body === undefined && bodyFile === undefined;
   const { record, sample, finish } = trackForward(inventory, request, streaming, { model, jsonParsingSkipped });
   // The local HTTP server has already handled Expect: 100-continue.
-  const headers = ['Host', target.host, ...forwardedHeaders(request.rawHeaders, streaming || bodyFile ? ['expect'] : [])];
+  const headers = ['Host', target.host, ...forwardedHeaders(request.rawHeaders, ['expect'])];
   if (streaming && request.headers['transfer-encoding']) headers.push('Transfer-Encoding', 'chunked');
   const contentLength = body?.length ?? bodyFile?.size;
   if (contentLength && request.headers['content-length'] === undefined) headers.push('Content-Length', String(contentLength));
@@ -395,15 +391,17 @@ async function startCloudProxy({
 
   async function routeGeneration(request, response, pathname) {
     const contentType = request.headers['content-type'];
-    // Non-JSON or compressed requests cannot match an external JSON generation envelope.
-    if (!isJson(contentType) || hasContentEncoding(request)) {
-      await forward(context, request, response, {});
+    if (!isJson(contentType)) {
+      rejectRequest(request, response, 415, 'Generation requests must contain JSON');
       return;
     }
+    const encoding = request.headers['content-encoding']?.trim().toLowerCase();
+    const sampleLimit = Math.min(MAX_SAMPLE, maxInMemoryRequestBody);
+    const options = { external, sampleLimit, externalLimit: maxRequestBody, memoryLimit: maxInMemoryRequestBody, spoolDir };
     let payload;
-    const upload = readGenerationBody(request, {
-      external, externalLimit: maxRequestBody, memoryLimit: maxInMemoryRequestBody, spoolDir,
-    });
+    const upload = encoding && encoding !== 'identity'
+      ? readCompressedGeneration(request, encoding, options)
+      : readGenerationBody(request, options);
     activeUploads.set(request, upload);
     try {
       payload = trackSpool(await upload);
@@ -411,6 +409,10 @@ async function startCloudProxy({
       if (generationAborted(request, response, error)) return;
       if (error.code === 'BODY_TOO_LARGE') {
         rejectRequest(request, response, 413, error.message);
+        return;
+      }
+      if (error.code === 'INVALID_COMPRESSED_GENERATION' || error.code === 'UNSUPPORTED_GENERATION_ENCODING') {
+        rejectRequest(request, response, error.code === 'INVALID_COMPRESSED_GENERATION' ? 400 : 415, error.message);
         return;
       }
       throw error;
@@ -421,7 +423,6 @@ async function startCloudProxy({
       await payload.close();
       return;
     }
-    const sampleLimit = Math.min(MAX_SAMPLE, maxInMemoryRequestBody);
     // A scanner limit or malformed/missing model cannot authorize forwarding to Google.
     const identified = payload.valid && !payload.overflowed && Boolean(payload.model);
     if (!identified && payload.size > maxRequestBody) {
@@ -429,7 +430,7 @@ async function startCloudProxy({
       if (!generationAborted(request, response)) rejectRequest(request, response, 413, UNCLASSIFIED_GENERATION);
       return;
     }
-    const needFullParse = !identified || payload.size <= sampleLimit || external.matches(payload.model);
+    const needFullParse = !payload.compressed && (!identified || payload.size <= sampleLimit || external.matches(payload.model));
     if (!needFullParse) {
       if (payload.kind === 'file') {
         await forward(context, request, response, { bodyFile: payload, model: payload.model, jsonParsingSkipped: true });

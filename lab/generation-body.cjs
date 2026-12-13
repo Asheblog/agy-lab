@@ -378,20 +378,50 @@ function reportSpoolCleanupError(error) {
   console.error(`[agy-lab] Could not close the temporary generation upload (${code})`);
 }
 
+function createGenerationBuffer({ memoryLimit, spoolDir, declared, limit = Infinity }) {
+  let chunks = [];
+  let size = 0;
+  let spool;
+
+  return {
+    async append(chunk) {
+      size += chunk.length;
+      if (size > limit || declared > limit) throw bodyTooLargeError();
+      if (!spool && (size > memoryLimit || declared > memoryLimit)) {
+        spool = await openSpool(spoolDir);
+        for (const buffered of chunks) await spool.append(buffered);
+        chunks = undefined;
+      }
+      if (spool) await spool.append(chunk);
+      else chunks.push(chunk);
+    },
+    finish() {
+      if (!spool) return { kind: 'memory', size, body: Buffer.concat(chunks, size), close: () => Promise.resolve() };
+      return {
+        kind: 'file', size, readBuffer: () => spool.readBuffer(),
+        createReadStream: () => spool.createReadStream(), close: () => spool.close(),
+      };
+    },
+    async close() {
+      await spool?.close().catch(reportSpoolCleanupError);
+    },
+  };
+}
+
 // Reads a JSON generation request, staying in RAM up to `memoryLimit` and spilling larger
 // uploads to a private temp file. External models remain capped at `externalLimit`; Google
-// models are not capped so large videos, files, or archives forward like the original app.
+// uncompressed models are not capped so large files forward like the original app.
 async function readGenerationBody(request, {
   external,
   externalLimit = MAX_REQUEST_BODY,
   memoryLimit = Math.min(DEFAULT_SPOOL_THRESHOLD, externalLimit),
   spoolDir,
+  hardLimit,
 } = {}) {
-  const declared = Number(request.headers['content-length']);
+  const declared = Number(request.headers?.['content-length']);
   const scanner = createJsonModelScanner();
-  let chunks = [];
+  const buffer = createGenerationBuffer({ memoryLimit, spoolDir, declared, limit: hardLimit });
   let size = 0;
-  let spool;
 
   const isOversizedExternal = () => {
     const candidate = scanner.topLevelModel();
@@ -405,45 +435,19 @@ async function readGenerationBody(request, {
       scanner.push(chunk);
       size += chunk.length;
       if (isOversizedExternal()) throw bodyTooLargeError();
-      if (!spool && (size > memoryLimit || declared > memoryLimit)) {
-        spool = await openSpool(spoolDir);
-        for (const buffered of chunks) await spool.append(buffered);
-        chunks = undefined;
-      }
-      if (spool) await spool.append(chunk);
-      else chunks.push(chunk);
+      await buffer.append(chunk);
     }
-    if (!request.complete) {
+    if (request.complete === false) {
       throw Object.assign(new Error('Request aborted'), { code: 'REQUEST_ABORTED' });
     }
     const { model, valid, overflowed } = scanner.finish();
     const matchedExternal = Boolean(valid && external?.matches(model));
     if (matchedExternal && size > externalLimit) throw bodyTooLargeError();
-    if (!spool) {
-      return {
-        kind: 'memory',
-        body: Buffer.concat(chunks, size),
-        size,
-        model,
-        valid,
-        overflowed,
-        close: () => Promise.resolve(),
-      };
-    }
-    return {
-      kind: 'file',
-      size,
-      model,
-      valid,
-      overflowed,
-      readBuffer: () => spool.readBuffer(),
-      createReadStream: () => spool.createReadStream(),
-      close: () => spool.close(),
-    };
+    return { ...buffer.finish(), model, valid, overflowed };
   } catch (error) {
-    await spool?.close().catch(reportSpoolCleanupError);
+    await buffer.close();
     throw error;
   }
 }
 
-module.exports = { DEFAULT_SPOOL_THRESHOLD, createJsonModelScanner, readGenerationBody, reportSpoolCleanupError };
+module.exports = { DEFAULT_SPOOL_THRESHOLD, createGenerationBuffer, createJsonModelScanner, readGenerationBody, reportSpoolCleanupError };
