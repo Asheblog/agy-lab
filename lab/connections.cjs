@@ -192,15 +192,19 @@ function removeConnection(id) {
   write(records().filter(item => item.id !== id));
 }
 
+async function subscriptionCredentials(signal) {
+  const { accountId, email, accessToken } = await accounts.getActiveCredentials(signal);
+  return {
+    apiKey: accessToken, siwcAccountId: accountId,
+    ...(email ? { siwcAccountEmail: email } : {}),
+  };
+}
+
 async function resolveConnection(id, signal) {
   const row = records().find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
   if (row.authType !== 'siwc') return getConnection(id);
-  const { accountId, email, accessToken } = await accounts.getActiveCredentials(signal);
-  return {
-    ...publicRow(row), apiKey: accessToken, siwcAccountId: accountId,
-    ...(email ? { siwcAccountEmail: email } : {}),
-  };
+  return { ...publicRow(row), ...await subscriptionCredentials(signal) };
 }
 
 function activeSiwcId() {
@@ -214,15 +218,20 @@ function discoveryBucket(input) {
 }
 
 async function discoverModels(input, signal) {
-  const isSiwc = discoveryBucket(input) === 'siwc';
-  const expectedSiwcId = isSiwc ? activeSiwcId() : undefined;
-  const connection = input.connectionId ? await resolveConnection(input.connectionId, signal)
-    : isSiwc ? { authType: 'siwc', baseUrl: siwc.SIWC_RESOURCE_URL, apiKey: await accounts.getAccessToken(signal) } : input;
+  let connection = input;
+  if (input.connectionId) connection = await resolveConnection(input.connectionId, signal);
+  else if (input.authType === 'siwc') {
+    connection = { authType: 'siwc', baseUrl: siwc.SIWC_RESOURCE_URL, ...await subscriptionCredentials(signal) };
+  }
   const models = await fetchModels(connection, signal);
-  if (isSiwc && activeSiwcId() !== expectedSiwcId) {
+  if (connection.authType !== 'siwc') return models;
+  const { siwcAccountId } = connection;
+  if (activeSiwcId() !== siwcAccountId) {
     throw new Error('当前 ChatGPT 账号已变更，请重新获取订阅模型。');
   }
-  return models;
+  // Keep the supplying account with each selection across windows. This local
+  // identifier is only for the save check, never part of a saved connection.
+  return models.map(model => ({ ...model, siwcAccountId }));
 }
 
 function createDiscoveryCoordinator(discover = discoverModels, { timeoutMs = 30000 } = {}) {
@@ -286,10 +295,15 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
     }
   }
 
-  if (isSiwc && siwcAccountId !== undefined && activeSiwcId() !== siwcAccountId) {
-    throw new Error('当前 ChatGPT 账号已变更，请重新获取订阅模型。');
+  if (isSiwc) {
+    const active = activeSiwcId();
+    const stale = id => id !== undefined && id !== active;
+    if (stale(siwcAccountId) || models.some(model => stale(model.siwcAccountId))) {
+      throw new Error('当前 ChatGPT 账号已变更，请重新获取订阅模型。');
+    }
+    baseUrl = siwc.SIWC_RESOURCE_URL;
+    key = undefined;
   }
-  if (isSiwc) { baseUrl = siwc.SIWC_RESOURCE_URL; key = undefined; }
   const canReplace = !connectionId && Boolean(key) && typeof confirmReplacement === 'function';
   const saved = [];
   const uniqueModels = new Map(models.map(model => [model.id.trim(), model]));

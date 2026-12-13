@@ -358,10 +358,6 @@ test('keeps SIWC and API key connections separate for the same model', async con
   assert.throws(() => connections.getConnection(subscription.id), /异步/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'model-connections.json'))).find(row => row.id === subscription.id).key, undefined);
   const signal = new AbortController().signal;
-  context.mock.method(accounts, 'getAccessToken', async current => {
-    assert.equal(current, signal);
-    return 'test-oauth-token';
-  });
   context.mock.method(accounts, 'getActiveCredentials', async current => {
     assert.equal(current, signal);
     return { accountId: 'account-a', accessToken: 'test-oauth-token' };
@@ -380,17 +376,26 @@ test('keeps SIWC and API key connections separate for the same model', async con
     }
     return Response.json({ models: [{ slug: 'gpt-5.4', visibility: 'list', context_window: 500000, max_context_window: 872000 }] });
   });
-  assert.deepEqual(await connections.discoverModels({ authType: 'siwc' }, signal),
-    [{ id: 'gpt-5.4', contextTokens: 500000, providerContextTokens: 872000 }]);
-
   let activeId = 'account-a';
   context.mock.method(accounts, 'getActiveAccount', () => ({ id: activeId }));
+  const picked = await connections.discoverModels({ authType: 'siwc' }, signal);
+  assert.deepEqual(picked, [
+    { id: 'gpt-5.4', contextTokens: 500000, providerContextTokens: 872000, siwcAccountId: activeId },
+  ]);
+  assert.equal(connections.saveDiscoveredModels({ authType: 'siwc', models: picked })[0].id, subscription.id);
+  assert.ok(!fs.readFileSync(path.join(directory, 'model-connections.json'), 'utf8').includes(activeId));
   discoveryWait = { started: Promise.withResolvers(), finish: Promise.withResolvers() };
   const pending = connections.discoverModels({ authType: 'siwc' }, signal);
   await discoveryWait.started.promise;
   activeId = 'account-b';
   discoveryWait.finish.resolve();
   await assert.rejects(pending, /当前 ChatGPT 账号已变更/);
+  // The standalone settings window only sends the chosen rows. Another window
+  // can switch accounts after discovery completes and before these are saved.
+  assert.throws(() => connections.saveDiscoveredModels({ authType: 'siwc', models: picked }),
+    /当前 ChatGPT 账号已变更/);
+  assert.throws(() => connections.saveDiscoveredModels({ authType: 'siwc', models: picked, siwcAccountId: activeId }),
+    /当前 ChatGPT 账号已变更/);
   assert.throws(() => connections.saveDiscoveredModels({ authType: 'siwc', models, siwcAccountId: 'account-a' }),
     /当前 ChatGPT 账号已变更/);
   assert.equal(connections.saveDiscoveredModels({ authType: 'siwc', models, siwcAccountId: 'account-b' })[0].id, subscription.id);
