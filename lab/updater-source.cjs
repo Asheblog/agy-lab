@@ -231,13 +231,15 @@ async function inspectOfficialSource(candidate, platform = process.platform) {
     return arch ? { path: resolved, version: info.version, arch } : null;
   }
   const exe = path.join(resolved, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
-  const asar = path.join(resolved, 'resources', 'app.asar');
-  const server = path.join(resolved, 'resources', 'bin', platform === 'win32' ? 'language_server.exe' : 'language_server');
+  const resources = path.join(resolved, 'resources');
+  const asar = path.join(resources, 'app.asar');
+  const server = path.join(resources, 'bin', platform === 'win32' ? 'language_server.exe' : 'language_server');
   if (!fs.existsSync(exe) || !rawFs.existsSync(asar) || !fs.existsSync(server)) return null;
   const version = readAsarPackageVersion(asar);
   if (!version) return null;
   const arch = detectBinaryArch(server, platform);
-  return arch ? { path: resolved, version, arch } : null;
+  if (!arch || (platform === 'win32' && windowsDesktopHelperToken(resources, version, arch) === null)) return null;
+  return { path: resolved, version, arch };
 }
 
 function sourceCandidates({ savedSourcePath, platform = process.platform, env = process.env, homeDir = os.homedir() } = {}) {
@@ -288,6 +290,13 @@ function statToken(file, optional = false) {
   }
 }
 
+function windowsDesktopHelperToken(resources, version, arch) {
+  // The Windows x64 2.40.0 source adds this input to WINDOWS_INPUT_SHA256.
+  if (version !== '2.40.0' || arch !== 'x64') return '';
+  const helper = path.join(resources, 'bin', 'agy-desktop-helper.exe');
+  return detectBinaryArch(helper, 'win32') === 'x64' ? statToken(helper) : null;
+}
+
 function fingerprintOfficialSource(sourcePath, platform = process.platform, expectedVersion = null) {
   if (!sourcePath || typeof sourcePath !== 'string') return null;
   const resolved = path.resolve(sourcePath);
@@ -305,16 +314,22 @@ function fingerprintOfficialSource(sourcePath, platform = process.platform, expe
     return `${asarVersion}|${plistTok}|${asarTok}|${serverTok}|${statToken(unpacked, true)}`;
   }
   const exe = path.join(resolved, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
-  const asar = path.join(resolved, 'resources', 'app.asar');
-  const unpacked = path.join(resolved, 'resources', 'app.asar.unpacked');
-  const server = path.join(resolved, 'resources', 'bin', platform === 'win32' ? 'language_server.exe' : 'language_server');
+  const resources = path.join(resolved, 'resources');
+  const asar = path.join(resources, 'app.asar');
+  const unpacked = path.join(resources, 'app.asar.unpacked');
+  const server = path.join(resources, 'bin', platform === 'win32' ? 'language_server.exe' : 'language_server');
   const exeTok = statToken(exe);
   const asarTok = statToken(asar);
   const serverTok = statToken(server);
   if (!exeTok || !asarTok || !serverTok) return null;
   const asarVersion = readAsarPackageVersion(asar);
   if (!asarVersion || (expectedVersion && asarVersion !== expectedVersion)) return null;
-  return `${asarVersion}|${exeTok}|${asarTok}|${serverTok}|${statToken(unpacked, true)}`;
+  const fingerprint = `${asarVersion}|${exeTok}|${asarTok}|${serverTok}|${statToken(unpacked, true)}`;
+  if (platform !== 'win32') return fingerprint;
+  const arch = detectBinaryArch(server, platform);
+  if (!arch) return null;
+  const helperTok = windowsDesktopHelperToken(resources, asarVersion, arch);
+  return helperTok === null ? null : `${fingerprint}|${helperTok}`;
 }
 
 async function launchOfficialSource(sourcePath, platform = process.platform, { run = execFileAsync } = {}) {

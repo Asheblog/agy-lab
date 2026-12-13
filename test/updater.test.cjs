@@ -154,17 +154,17 @@ function binaryHeader(platform, arch) {
   return data;
 }
 
-function makeOfficialSource(root, platform, arch) {
+function makeOfficialSource(root, platform, arch, version = '2.39.0') {
   const resources = platform === 'darwin' ? path.join(root, 'Contents', 'Resources') : path.join(root, 'resources');
   fs.mkdirSync(path.join(resources, 'bin'), { recursive: true });
-  fs.writeFileSync(path.join(resources, 'app.asar'), createMinimalAsar({ version: '2.39.0' }));
+  fs.writeFileSync(path.join(resources, 'app.asar'), createMinimalAsar({ version }));
   fs.writeFileSync(path.join(resources, 'bin', platform === 'win32' ? 'language_server.exe' : 'language_server'),
     binaryHeader(platform, arch));
   if (platform === 'darwin') {
     fs.writeFileSync(path.join(root, 'Contents', 'Info.plist'), `<?xml version="1.0"?>
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>com.google.antigravity</string>
-  <key>CFBundleShortVersionString</key><string>2.39.0</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
 </dict></plist>`);
   } else {
     fs.writeFileSync(path.join(root, platform === 'win32' ? 'Antigravity.exe' : 'antigravity'), 'fixture');
@@ -194,6 +194,31 @@ test('official source inspection identifies each supported executable architectu
   assert.equal(sourceMod.detectBinaryArch(invalid, 'linux'), null);
   assert.equal(sourceMod.detectBinaryArch(invalid, 'darwin'), null);
   assert.equal(sourceMod.detectBinaryArch(path.join(root, 'missing'), 'linux'), null);
+});
+
+test('Windows x64 2.40.0 source is ready only after the desktop helper is copied', async t => {
+  const root = makeTempDir(t);
+  const x64 = path.join(root, 'x64');
+  const arm64 = path.join(root, 'arm64');
+  const version = '2.40.0';
+  makeOfficialSource(x64, 'win32', 'x64', version);
+  makeOfficialSource(arm64, 'win32', 'arm64', version);
+  const fingerprint = source => sourceMod.fingerprintOfficialSource(source, 'win32', version);
+  assert.equal(await sourceMod.inspectOfficialSource(x64, 'win32'), null);
+  assert.equal(fingerprint(x64), null);
+  assert.deepEqual(await sourceMod.inspectOfficialSource(arm64, 'win32'), { path: arm64, version, arch: 'arm64' });
+  assert.ok(fingerprint(arm64));
+
+  const helper = path.join(x64, 'resources', 'bin', 'agy-desktop-helper.exe');
+  fs.writeFileSync(helper, 'MZ');
+  assert.equal(fingerprint(x64), null);
+
+  fs.writeFileSync(helper, binaryHeader('win32', 'x64'));
+  assert.deepEqual(await sourceMod.inspectOfficialSource(x64, 'win32'), { path: x64, version, arch: 'x64' });
+  const first = fingerprint(x64);
+  assert.ok(first);
+  fs.appendFileSync(helper, 'more bytes');
+  assert.notEqual(fingerprint(x64), first);
 });
 
 test('source discovery prefers the installed architecture and retains a mismatch as fallback', async t => {

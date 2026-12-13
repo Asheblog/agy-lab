@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomBytes } = require('node:crypto');
-const { createDesktopGeminiHandler } = require('./gemini-rest.cjs');
+const { createDesktopGeminiHandler, isGeminiRestPath } = require('./gemini-rest.cjs');
 
 // Only the desktop's secondary, custom-model client uses these two variables.
 // The primary client keeps its native saved Gemini key and Google endpoint.
@@ -12,7 +12,7 @@ function desktopGemini({ route, slotTable, listConnections, appDataDir }) {
       return { AGY_LAB_GM_KEY: token, AGY_LAB_GEMINI_API_URL: url };
     },
     owns(request) {
-      return request.url.startsWith('/v1beta/') || request.headers['x-goog-api-key'] === token;
+      return isGeminiRestPath(request.url) || request.headers['x-goog-api-key'] === token;
     },
     handler(inventory) {
       return createDesktopGeminiHandler({ route, listConnections, appDataDir, token, inventory });

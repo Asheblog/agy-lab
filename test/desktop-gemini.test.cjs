@@ -124,10 +124,9 @@ test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Cod
   assert.equal(env.GOOGLE_GEMINI_BASE_URL, undefined);
   const endpoint = '/v1beta/models/127.0.0.1/models/agy-ext-abc-high:streamGenerateContent?alt=sse';
   const send = (url, key) => fetch(env.AGY_LAB_GEMINI_API_URL + url, {
-    method: 'POST', headers: { 'x-goog-api-key': key },
+    method: 'POST', headers: key === undefined ? {} : { 'x-goog-api-key': key },
     body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hello' }] }] }),
   });
-  assert.equal((await send(endpoint, 'not-the-local-key')).status, 401);
   assert.equal((await send('/unknown', env.AGY_LAB_GM_KEY)).status, 404);
   assert.equal((await send('/v1beta/models/gemini:streamGenerateContent', env.AGY_LAB_GM_KEY)).status, 404);
   for (const url of [
@@ -135,6 +134,8 @@ test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Cod
     '/v1/models/agy-ext-abc-high:streamGenerateContent',
     '/v1alpha/models/agy-ext-abc-high:streamGenerateContent',
   ]) {
+    assert.equal((await send(url)).status, 401);
+    assert.equal((await send(url, 'not-the-local-key')).status, 401);
     const accepted = await send(url, env.AGY_LAB_GM_KEY);
     assert.equal(accepted.status, 200);
     assert.match(await accepted.text(), /"text":"ok"/);

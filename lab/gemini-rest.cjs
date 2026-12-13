@@ -6,7 +6,8 @@ const { geminiConversationId } = require('./gemini-session.cjs');
 const { resolveVariant, variantsFor } = require('./native-models.cjs');
 const { CLI_SIGNATURE_PREFIX, PLACEHOLDER_SIGNATURE } = require('./native-signatures.cjs');
 
-const STREAM_PATH = /^\/(?:v1|v1beta|v1alpha)\/models\/(?:(?:127\.0\.0\.1|localhost)(?::\d+)?\/models\/)?(agy-ext-[a-z0-9-]+):streamGenerateContent$/;
+const GEMINI_VERSION_PREFIX = /^\/v1(?:alpha|beta)?\//;
+const STREAM_PATH = new RegExp(String.raw`${GEMINI_VERSION_PREFIX.source}models/(?:(?:127\.0\.0\.1|localhost)(?::\d+)?/models/)?(agy-ext-[a-z0-9-]+):streamGenerateContent$`);
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const MAX_UINT64 = 2n ** 64n - 1n;
 
@@ -171,4 +172,8 @@ function createDesktopGeminiHandler(options) {
   return createGeminiRestHandler(options, { desktop: true });
 }
 
-module.exports = { createGeminiRestHandler, createDesktopGeminiHandler };
+function isGeminiRestPath(url) {
+  return GEMINI_VERSION_PREFIX.test(url);
+}
+
+module.exports = { createGeminiRestHandler, createDesktopGeminiHandler, isGeminiRestPath };
