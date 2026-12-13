@@ -102,3 +102,19 @@ test('the CLI lists and exports both modes and earlier Google inventories indepe
   assert.deepEqual(read('all.json').map(item => item.id), names.toReversed());
   await assert.rejects(cli('unknown'), /requests --list/);
 });
+
+test('redacts nested map keys from legacy request and response shapes without rewriting the run', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-legacy-report-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const summary = path.join(directory, 'cloud-request-inventory.json');
+  const args = { type: 'object', fields: { 'private@example.test': 'string' } };
+  const shape = { type: 'array', items: { fields: { functionCall: { fields: { args } } } } };
+  const raw = JSON.stringify({ updatedAt: '2026-12-01', requests: [{ requestShape: shape, responseShape: shape }] });
+  fs.writeFileSync(summary, raw);
+  const output = path.join(directory, 'export.json');
+  await writeRequestReport(output, [{ directory, id: 'legacy', mode: 'google' }]);
+  const report = fs.readFileSync(output, 'utf8');
+  assert.doesNotMatch(report, /private/);
+  assert.match(report, /"args": "object"/);
+  assert.equal(fs.readFileSync(summary, 'utf8'), raw);
+});

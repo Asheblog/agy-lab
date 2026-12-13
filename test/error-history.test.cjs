@@ -121,3 +121,13 @@ test('reports a damaged history file instead of silently overwriting it', t => {
   assert.throws(open, /无法读取本机错误记录/);
   assert.equal(fs.readFileSync(file, 'utf8'), broken);
 });
+
+test('filters unquoted prompt and tool output before saving and when reading older records', t => {
+  const { open, file } = setup(t);
+  fs.writeFileSync(file, JSON.stringify([{ conversationId: CONVERSATION, observedAt: new Date(START).toISOString(),
+    fullError: 'Prompt: private legacy content' }]));
+  const history = open();
+  assert.doesNotMatch(history.list()[0].fullError, /private/);
+  history.record({ conversationId: CONVERSATION, errorCode: 429, shortError: 'Denied\nTool output: private body' });
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /private/);
+});

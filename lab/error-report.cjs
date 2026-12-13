@@ -9,7 +9,7 @@ const ERROR_CODE = /^[\w.:-]{1,64}$/;
 const REQUEST_ID = /^[\w.:-]{1,128}$/;
 const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 
-const RAW_DUMP = /\b(?:raw[-_ ]+(?:request|response)(?:[-_ ]+(?:headers|body|payload))?|(?:request|response)[-_ ]+(?:headers|body|payload))\s*[:=]|\b(?<parameter>(?:tool[-_ ]+(?:result|output)|prompt|messages|contents|input)\s*[:=])\s*["'{\[]|<(?:!doctype\s+html|html|head|body)\b|\{\s*"[^"\r\n]{1,128}"\s*:/i;
+const RAW_DUMP = /(?<line>^[ \t]*(?:tool[-_ ]+(?:result|output)|prompt|messages|contents|input)[ \t]*[:=])|\b(?:raw[-_ ]+(?:request|response)(?:[-_ ]+(?:headers|body|payload))?|(?:request|response)[-_ ]+(?:headers|body|payload))\s*[:=]|\b(?<parameter>(?:tool[-_ ]+(?:result|output)|prompt|messages|contents|input)\s*[:=])\s*["'{\[]|<(?:!doctype\s+html|html|head|body)\b|\{\s*"[^"\r\n]{1,128}"\s*:/im;
 const SHERLOG_HEADERS = /^Sherlog:[ \t]*\nTraceID:[ \t]*(?:0x)?[\da-f]*[ \t]*\nHeaders:[ \t]*(?=\{)/im;
 const SECRET = /(\b(?:proxy[-_ ]?authorization|authorization|(?:(?:x[-_])?(?:goog[-_]|openai[-_]|anthropic[-_])?)api[-_ ]?key(?: provided)?|(?:access|refresh|id|oauth|bearer)[-_ ]?token|client[-_ ]?secret|password)\b["']?[ \t]*(?:[:=][ \t]*|\bis[ \t]+))(?:(?:Bearer|Basic)[ \t]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|\[已隐去\]|[^\s,;)\]}>]+)/gi;
 const TOKEN = /\b(?:sk-[\w-]{8,}|(?:gsk_|sess-|xai-)[\w-]{8,}|ya29\.[\w.-]{8,}|AIza[\w-]{25,}|1\/\/[\w-]{8,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})/g;
@@ -59,7 +59,7 @@ function splitErrorText(value) {
     return { summary: redactSummary(input.slice(0, summaryEnd)), hasDump: true,
       envelope: sherlogEnvelope(input.slice(headerStart)) };
   }
-  const summary = redactSummary(dump ? input.slice(0, dump.index + (dump.groups.parameter?.length ?? 0)) : input);
+  const summary = redactSummary(dump ? input.slice(0, dump.index + (dump.groups.line?.length ?? dump.groups.parameter?.length ?? 0)) : input);
   return { summary, hasDump: Boolean(dump), envelope: dump ? input.slice(dump.index) : '' };
 }
 

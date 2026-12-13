@@ -4,6 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 
+const { redactStoredShape } = require('./inventory-shape.cjs');
+
 const SUMMARY = 'cloud-request-inventory.json';
 const CALLS = 'external-calls.jsonl';
 
@@ -90,6 +92,11 @@ async function* writeRun(run) {
       throw new Error('请求清单记录的外部调用明细大小无效。');
     }
 
+    for (const request of requests) {
+      for (const key of ['requestShape', 'responseShape']) {
+        if (request?.[key]) request[key] = redactStoredShape(request[key]);
+      }
+    }
     const info = { id: run.id, mode: run.mode, updatedAt, requests,
       ...(externalCallsIncomplete === true && { externalCallsIncomplete: true }) };
     yield JSON.stringify(info, null, 2).slice(0, -2).replace(/^/gm, '    ') + ',\n      "externalCalls": [';

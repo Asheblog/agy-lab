@@ -180,3 +180,16 @@ test('does not extract nested or embedded error objects from Sherlog response bo
     assert.doesNotMatch(report, /synthetic-body-content|Headers:/);
   }
 });
+
+test('redacts unquoted payload lines on export and keeps request identifiers and ordinary prose', () => {
+  for (const label of ['Prompt', 'Tool output', 'tool_result', 'Messages', 'Contents', 'Input']) {
+    const fullError = 'HTTP 400 request_id=req_fixture\r\n  ' + label + ': private body\r\nprivate continuation';
+    const clean = redactErrorText(fullError);
+    assert.equal(redactErrorText(clean), clean);
+    const report = formatErrorReport([{ conversationId: 'legacy', fullError }]);
+    assert.match(report, /HTTP 400 request_id=req_fixture/);
+    assert.doesNotMatch(report, /private/);
+    assert.doesNotMatch(redactErrorText(JSON.stringify({ error: { message: fullError } })), /private/);
+  }
+  assert.equal(redactErrorText('Invalid input: expected an array'), 'Invalid input: expected an array');
+});
