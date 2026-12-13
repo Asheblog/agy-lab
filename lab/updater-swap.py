@@ -147,7 +147,8 @@ def recover_swap(paths, journal, recorded, finish, rename_timeout):
     old, new = recorded["original"], recorded["replacement"]
     installed, pending, saved = map(directory_identity, paths)
     if installed == new and saved == old and pending is None:
-        finish("succeeded", journal=journal)
+        # A user may have saved changes in the backup while recovering the application.
+        finish("succeeded", journal=journal, preserve_backup=True)
         return 0
     if installed is None and saved == old:
         rename_with_retry(backup, target, timeout=rename_timeout)
@@ -187,12 +188,14 @@ def execute_swap(plan, *, relaunch_fn=relaunch_app, exit_timeout=EXIT_TIMEOUT_SE
         "finishedAt": int(time.time()),
     }
 
-    def finish(status, *, journal=None, detail=None):
+    def finish(status, *, journal=None, detail=None, preserve_backup=False):
         result = {**base_result, "status": status, "rolledBack": status == "rolled_back"}
         if detail:
             result["error"] = detail
         if status == "succeeded":
             result.update(installedIdentity=directory_identity(target), backupIdentity=directory_identity(backup))
+        if preserve_backup:
+            result["preserveBackup"] = True
         if journal:
             sync_directory(target.parent)
         write_result(result_file, result)

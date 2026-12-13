@@ -169,7 +169,7 @@ function cleanupCompletedSwap(result, targetPath) {
       return info.dev.toString() === identity[0] && info.ino.toString() === identity[1];
     };
     if (!matches(target, result.installedIdentity)) return;
-    if (sibling(result.backup, '.agy-lab-backup-') && matches(result.backup, result.backupIdentity)) {
+    if (!result.preserveBackup && sibling(result.backup, '.agy-lab-backup-') && matches(result.backup, result.backupIdentity)) {
       removeIfExists(result.backup);
     }
     if (sibling(result.stagingRoot, '.agy-lab-staging-')) {

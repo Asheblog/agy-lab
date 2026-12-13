@@ -8,7 +8,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createHash } = require('node:crypto');
-const { downloadVerifiedFile, extractZipSafely, releaseHasLinuxServer } = require('./update-core.cjs');
+const { compareVersions, downloadVerifiedFile, extractZipSafely, releaseHasLinuxServer } = require('./update-core.cjs');
 const LINUX_SERVER_HASHES = require('./linux-server-hashes.json');
 
 const execFileAsync = promisify(execFile);
@@ -270,15 +270,19 @@ function sourceCandidates({ savedSourcePath, platform = process.platform, env = 
 }
 
 async function findLocalSource(options = {}) {
-  const { platform = process.platform, expectedArch = null } = options;
-  let fallback = null;
+  const { platform = process.platform, expectedArch = null, minimumVersion, supportedVersions } = options;
+  let firstSource, matchingArch, matchingVersion;
   for (const candidate of sourceCandidates(options)) {
     const inspected = await inspectOfficialSource(candidate, platform);
     if (!inspected) continue;
-    if (!expectedArch || inspected.arch === expectedArch) return inspected;
-    fallback ||= inspected;
+    firstSource ||= inspected;
+    if (expectedArch && inspected.arch !== expectedArch) continue;
+    matchingArch ||= inspected;
+    if (minimumVersion && compareVersions(inspected.version, minimumVersion) < 0) continue;
+    matchingVersion ||= inspected;
+    if (!Array.isArray(supportedVersions) || supportedVersions.includes(inspected.version)) return inspected;
   }
-  return fallback;
+  return matchingVersion || matchingArch || firstSource || null;
 }
 
 function statToken(file, optional = false) {

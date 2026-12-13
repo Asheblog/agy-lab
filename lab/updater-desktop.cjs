@@ -309,8 +309,13 @@ function createDesktopUpdater(deps) {
       const release = await fetchLatestRelease({
         fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, allowLoopback,
       });
+      const buildInfo = readBuildInfo(labDir);
       const localSource = await sourceFinder({
-        savedSourcePath: prefs.sourcePath, platform, expectedArch: readBuildInfo(labDir).arch,
+        savedSourcePath: prefs.sourcePath,
+        platform,
+        expectedArch: buildInfo.arch,
+        minimumVersion: buildInfo.antigravityVersion,
+        supportedVersions: release.supportedAntigravity?.[`${buildInfo.platform}-${buildInfo.arch}`],
       });
       const evaluation = await evaluateWithSource(release, localSource);
       latestEvaluation = evaluation;

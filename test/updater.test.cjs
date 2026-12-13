@@ -254,6 +254,25 @@ test('source discovery skips an incomplete saved source and finds a named ARM64 
   assert.deepEqual(inspected, { path: arm64, version: '2.39.0', arch: 'arm64' });
 });
 
+test('source discovery bypasses unusable saved sources and keeps eligible saved sources preferred', async t => {
+  const root = fs.realpathSync(makeTempDir(t));
+  const saved = path.join(root, 'saved');
+  const unsupported = path.join(root, 'unsupported');
+  const candidate = path.join(root, 'candidate');
+  makeOfficialSource(unsupported, 'linux', 'arm64', '2.41.0');
+  makeOfficialSource(candidate, 'linux', 'arm64', '2.40.0');
+  const options = {
+    platform: 'linux', homeDir: root, expectedArch: 'arm64', savedSourcePath: saved,
+    env: { PATH: [unsupported, candidate].join(path.delimiter) }, minimumVersion: '2.39.0',
+    supportedVersions: ['2.39.0', '2.40.0'],
+  };
+
+  makeOfficialSource(saved, 'linux', 'arm64', '2.38.0');
+  assert.equal((await sourceMod.findLocalSource(options)).path, candidate);
+  makeOfficialSource(saved, 'linux', 'arm64', '2.39.0');
+  assert.equal((await sourceMod.findLocalSource(options)).path, saved);
+});
+
 test('Windows WSL updates choose the native kernel architecture with a desktop running under emulation', async t => {
   const root = makeTempDir(t);
   const labDir = path.join(root, 'lab');
@@ -973,7 +992,7 @@ test('consumeSwapResult deletes old backup after success and reports rollback fa
   assert.equal(failed.rolledBack, true);
 });
 
-test('the standalone recovery command restores an interrupted installation', { skip: process.platform === 'win32' }, t => {
+function interruptedSwapFixture(t) {
   const dir = fs.realpathSync(makeTempDir(t, "agy updater's data "));
   const userData = path.join(dir, 'userData');
   const target = path.join(dir, 'Antigravity Lab');
@@ -982,6 +1001,7 @@ test('the standalone recovery command restores an interrupted installation', { s
   fs.mkdirSync(target);
   fs.mkdirSync(staged, { recursive: true });
   fs.writeFileSync(path.join(target, 'version'), 'original');
+  fs.writeFileSync(path.join(staged, 'version'), 'replacement');
   const helperPath = swapMod.stageSwapHelper(userData);
   const { plan } = swapMod.prepareSwapPlan({
     userData, targetPath: target, stagedPath: staged, stagingRoot, pids: [], platform: 'linux',
@@ -995,12 +1015,30 @@ test('the standalone recovery command restores an interrupted installation', { s
     paths: [target, staged, plan.backup], original: identity(target), replacement: identity(staged),
   }));
   fs.renameSync(target, plan.backup);
+  return { target, staged, backup: plan.backup, userData };
+}
+
+test('the standalone recovery command restores an interrupted installation', { skip: process.platform === 'win32' }, t => {
+  const { target, backup, userData } = interruptedSwapFixture(t);
+  fs.writeFileSync(path.join(backup, 'notes.txt'), 'user edits');
   const pending = swapMod.consumeSwapResult(userData, target, 'linux');
   assert.equal(pending.status, 'interrupted');
   assert.equal(fs.existsSync(target), false);
   execFileSync(pending.recoveryPath, [], { timeout: 5000 });
   assert.equal(fs.readFileSync(path.join(target, 'version'), 'utf8'), 'original');
+  assert.equal(fs.readFileSync(path.join(target, 'notes.txt'), 'utf8'), 'user edits');
   assert.equal(swapMod.consumeSwapResult(userData, target, 'linux').status, 'rolled_back');
+});
+
+test('recovery preserves edits in the backup after the updated app was already installed', { skip: process.platform === 'win32' }, t => {
+  const { target, staged, backup, userData } = interruptedSwapFixture(t);
+  fs.renameSync(staged, target);
+  fs.writeFileSync(path.join(backup, 'notes.txt'), 'user edits');
+  const pending = swapMod.consumeSwapResult(userData, target, 'linux');
+  execFileSync(pending.recoveryPath, [], { timeout: 5000 });
+  assert.equal(swapMod.consumeSwapResult(userData, target, 'linux').status, 'succeeded');
+  assert.equal(fs.readFileSync(path.join(target, 'version'), 'utf8'), 'replacement');
+  assert.equal(fs.readFileSync(path.join(backup, 'notes.txt'), 'utf8'), 'user edits');
 });
 
 test('CLI updater checks, downloads verified zip, and updates an installed portable CLI in place', {

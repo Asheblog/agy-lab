@@ -24,6 +24,7 @@ SUPPORTED_CLI_VERSION = SUPPORTED_CLI_VERSIONS[-1]
 PRODUCT = "Antigravity Lab CLI"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STAGING_PREFIX = ".agy-cli-install-"
+INSTALL_LOCK = ".agy-cli-install.lock"
 LAUNCHER = PROJECT_ROOT / "lab" / "cli-launcher.cjs"
 
 
@@ -150,18 +151,19 @@ def is_owned_entry(file, windows):
         return first == "#!/bin/sh" and stream.readline().rstrip("\r\n") == f"# {PRODUCT}"
 
 
-def check_existing(cli_dir, entry, source, windows):
-    if source == cli_dir or cli_dir in source.parents:
-        raise RuntimeError("请选择原版 agy，不能将 Lab 副本作为安装源。")
+def check_existing(cli_dir, entry, windows):
     marker = cli_dir / "install.json"
     existing = {}
+    if marker.is_symlink():
+        raise RuntimeError(f"无法覆盖未知目录：{cli_dir}")
     if marker.exists():
         with marker.open(encoding="utf-8") as stream:
             existing = json.load(stream)
         if existing.get("product") != PRODUCT:
             raise RuntimeError(f"无法覆盖未知目录：{cli_dir}")
-    elif cli_dir.exists() and any(not path.name.startswith(STAGING_PREFIX) for path in cli_dir.iterdir()):
-        # An installer killed during its first run leaves only its staging directory.
+    elif cli_dir.exists() and any(path.name != INSTALL_LOCK and not path.name.startswith(STAGING_PREFIX)
+                                 for path in cli_dir.iterdir()):
+        # An interrupted first install may leave its lock and staging directory.
         raise RuntimeError(f"无法覆盖未知目录：{cli_dir}")
     if entry and os.path.lexists(entry) and (entry.is_symlink() or not entry.is_file() or not is_owned_entry(entry, windows)):
         raise RuntimeError(f"命令已存在，已保留：{entry}")
@@ -189,10 +191,8 @@ def require_non_downgrade(version, installed_version):
 
 @contextmanager
 def lock_installation(cli_dir):
-    # Keep the lock outside the destination so even the first install can check for an empty directory.
-    cli_dir.parent.mkdir(parents=True, exist_ok=True)
-    lock = cli_dir.with_name(f".{cli_dir.name}.agy-cli-install.lock")
-    descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    cli_dir.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(cli_dir / INSTALL_LOCK, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(descriptor, "r+b") as stream:
         if os.name == "nt":
             import msvcrt
@@ -206,7 +206,7 @@ def lock_installation(cli_dir):
 
 def update_install_options(cli_dir, bin_dir):
     marker = cli_dir / "install.json"
-    if not marker.is_file():
+    if marker.is_symlink() or not marker.is_file():
         raise RuntimeError(f"找不到已安装的 agy-lab 记录：{marker}")
     existing = json.loads(marker.read_text(encoding="utf-8"))
     if existing.get("product") != PRODUCT:
@@ -224,42 +224,60 @@ def update_install_options(cli_dir, bin_dir):
     return installed_version, portable, target_bin.expanduser().resolve()
 
 
+def inspect_install_source(source, node, launcher_source, allow_foreign):
+    foreign_match = identify_foreign_cli(source, SUPPORTED_CLI_VERSIONS)
+    foreign = foreign_match is not None
+    target, version = foreign_match if foreign else (None, None)
+    if foreign and not allow_foreign:
+        raise RuntimeError("不同平台的 CLI 只能用 --output 构建为独立目录。")
+    check_node(node)
+    if not foreign:
+        version = check_cli(source)
+        target = google_login_target(source, version)
+    return foreign, target, version, cli_modules(launcher_source)
+
+
+def check_install_destination(cli_dir, entry, windows, fresh_portable):
+    if fresh_portable and cli_dir.exists() and any(path.name != INSTALL_LOCK for path in cli_dir.iterdir()):
+        raise RuntimeError(f"构建目录必须为空：{cli_dir}")
+    return check_existing(cli_dir, entry, windows)
+
+
 def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portable=False, installed_version=None,
             update=False):
     cli_dir = cli_dir.resolve()
     source = source.resolve()
+    if source == cli_dir or cli_dir in source.parents:
+        raise RuntimeError("请选择原版 agy，不能将 Lab 副本作为安装源。")
+    if update and not (cli_dir / "install.json").is_file():
+        raise RuntimeError(f"找不到已安装的 agy-lab 记录：{cli_dir / 'install.json'}")
+    windows = sys.platform == "win32"
+    entry = None if update or portable else bin_dir / ("agy-lab.cmd" if windows else "agy-lab")
+    fresh_portable = portable and installed_version is None and not update
+    # A directory without our lock must pass the ownership check before creating one.
+    # If another installer is still publishing, check its completed state after taking the existing lock.
+    if not (cli_dir / INSTALL_LOCK).is_file():
+        check_install_destination(cli_dir, entry, windows, fresh_portable)
+    source_info = inspect_install_source(source, node, launcher_source, allow_foreign=fresh_portable)
     with lock_installation(cli_dir):
         if update:
             installed_version, portable, bin_dir = update_install_options(cli_dir, bin_dir)
-        return install_locked(source, cli_dir, bin_dir, node, launcher_source, portable, installed_version)
+        return install_locked(source, cli_dir, bin_dir, node, portable, installed_version, source_info)
 
 
-def install_locked(source, cli_dir, bin_dir, node, launcher_source, portable, installed_version):
-    foreign_match = identify_foreign_cli(source, SUPPORTED_CLI_VERSIONS)
-    foreign = foreign_match is not None
-    target, version = foreign_match if foreign else (None, None)
-    if foreign and (not portable or installed_version is not None):
-        raise RuntimeError("不同平台的 CLI 只能用 --output 构建为独立目录。")
+def install_locked(source, cli_dir, bin_dir, node, portable, installed_version, source_info):
+    foreign, target, version, modules = source_info
     windows = (target or sys.platform) == "win32"
     executable = cli_dir / "bin" / ("agy.exe" if windows else "agy")
     launcher = cli_dir / "cli-launcher.cjs"
     marker = cli_dir / "install.json"
     command = "agy-lab.cmd" if windows else "agy-lab"
     entry = None if portable else bin_dir / command
-    if portable and installed_version is None and cli_dir.exists() and any(cli_dir.iterdir()):
-        raise RuntimeError(f"构建目录必须为空：{cli_dir}")
-    existing = check_existing(cli_dir, entry, source, windows)
+    existing = check_install_destination(cli_dir, entry, windows, portable and installed_version is None)
     if installed_version is not None:
         installed_version = existing.get("version") or installed_version
-    check_node(node)
-    # For a foreign target the exact official executable digest identifies the version.
-    if not foreign:
-        version = check_cli(source)
-    if installed_version is not None:
         # The official binary can change between the updater's version probe and this install.
         require_non_downgrade(version, installed_version)
-    if not foreign:
-        target = google_login_target(source, version)
     if installed_version is not None and existing.get("googleLogin") is True and target is None:
         raise RuntimeError("原地更新不能移除现有的 Google 登录能力。"
                            "请为 --source 指定支持 Google 登录的官方 agy。")
@@ -268,9 +286,6 @@ def install_locked(source, cli_dir, bin_dir, node, launcher_source, portable, in
         installed_arch = cli_arch(executable)
         if installed_arch and source_arch != installed_arch:
             raise RuntimeError(f"原地更新不能更换 CLI 架构。请用 --source 指定 {installed_arch} 官方原件。")
-    modules = cli_modules(launcher_source)
-
-    cli_dir.mkdir(parents=True, exist_ok=True)
     if entry:
         bin_dir.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=cli_dir))

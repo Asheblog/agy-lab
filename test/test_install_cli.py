@@ -95,6 +95,23 @@ class CliInstallTest(unittest.TestCase):
                 child.kill()
                 child.communicate(timeout=5)
 
+    def test_portable_update_only_needs_write_access_to_the_lab_directory(self):
+        self.cli_dir.mkdir(parents=True)
+        old = {"product": install_cli.PRODUCT, "version": "1.5.16", "portable": True}
+        (self.cli_dir / "install.json").write_text(json.dumps(old), encoding="utf-8")
+        note = self.cli_dir / "notes.txt"
+        note.write_text("keep", encoding="utf-8")
+        self.cli_dir.parent.chmod(0o555)
+        try:
+            for version in ("1.5.16", "1.5.30"):
+                self.write_source(version)
+                install_cli.install(self.source, self.cli_dir, None, self.node, self.launcher, update=True)
+                self.assertEqual(install_cli.check_cli(self.cli_dir / "bin" / "agy"), version)
+            self.assertEqual(note.read_text(encoding="utf-8"), "keep")
+            self.assertEqual(list(self.cli_dir.parent.iterdir()), [self.cli_dir])
+        finally:
+            self.cli_dir.parent.chmod(0o755)
+
     def test_existing_unmanaged_entry_and_unsupported_cli_are_preserved(self):
         self.bin_dir.mkdir(parents=True)
         entry = self.bin_dir / "agy-lab"
@@ -136,6 +153,11 @@ class CliInstallTest(unittest.TestCase):
         existing.write_text("keep", encoding="utf-8")
         with self.assertRaisesRegex(RuntimeError, "构建目录必须为空"):
             install_cli.install(self.source, self.cli_dir, self.bin_dir, self.node, self.launcher, portable=True)
+        with self.assertRaisesRegex(RuntimeError, "无法覆盖未知目录"):
+            self.install()
+        with self.assertRaisesRegex(RuntimeError, "找不到已安装的 agy-lab"):
+            install_cli.install(self.source, self.cli_dir, self.bin_dir, self.node, self.launcher, update=True)
+        self.assertEqual(list(self.cli_dir.iterdir()), [existing])
         self.assertEqual(existing.read_text(), "keep")
         self.assertFalse(self.bin_dir.exists())
 
