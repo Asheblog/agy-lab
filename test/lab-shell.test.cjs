@@ -265,7 +265,7 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
   assert.equal(filter.value, '');
   assert.equal(findNode(body, node => node.type === 'url'), endpoint);
   for (let node = endpoint; node && node !== body; node = node.parentElement) assert.equal(node.hidden, false);
-  assert.match(body.textContent, /Added 1 model/);
+  assert.match(body.textContent, /Saved 1 model/);
   assert.match(body.textContent, /example-model/);
   panel.destroy();
 });
@@ -320,7 +320,7 @@ test('ChatGPT accounts fetch and save subscription models in place without showi
   assert.equal(picker.hidden, true);
   assert.match(subscription.textContent, /new-subscription-model/);
   assert.doesNotMatch(modelsRoot.textContent, /ChatGPT 订阅|api\.openai\.com/);
-  assert.match(subscription.textContent, /Added 1 model/);
+  assert.match(subscription.textContent, /Saved 1 model/);
   assert.equal(modelsRoot.hidden, false);
   assert.equal(findButton(subscription, 'Fetch'), undefined, 'only the section header fetches subscription models');
   accounts.destroy();

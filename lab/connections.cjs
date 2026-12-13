@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
 const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts } = require('./model-discovery.cjs');
@@ -234,12 +235,25 @@ function createDiscoveryCoordinator(discover = discoverModels, { timeoutMs = 300
   };
 }
 
-function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType, siwcAccountId }) {
+async function confirmAndSave({ previous, rows, saved, replacements, baseUrl }, confirmReplacement) {
+  const approved = await confirmReplacement({ host: new URL(baseUrl).host, models: replacements });
+  if (approved !== true) return null;
+  // Another window may have edited credentials or model settings while the dialog was open.
+  if (!isDeepStrictEqual(records(), previous)) {
+    throw new Error('确认期间模型连接已变更。本次未保存，请重新核对后再保存。');
+  }
+  write(rows);
+  return saved;
+}
+
+function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType, siwcAccountId }, confirmReplacement) {
   if (!Array.isArray(models) || !models.length ||
       models.some(model => typeof model?.id !== 'string' || !model.id.trim())) {
     throw new Error('请选择要添加的模型。');
   }
-  const rows = records();
+  const previous = records();
+  const rows = previous.map(row => ({ ...row }));
+  const replacements = [];
   let key;
   let isSiwc = authType === 'siwc';
   if (connectionId) {
@@ -250,7 +264,7 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
     key = source.key;
   } else if (!isSiwc) {
     baseUrl = normalizeBaseUrl(baseUrl.trim());
-    if (apiKey) {
+    if (apiKey?.trim()) {
       if (!safeStorage.isEncryptionAvailable()) throw new Error('系统密钥存储不可用。');
       key = safeStorage.encryptString(apiKey).toString('base64');
     }
@@ -270,7 +284,11 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
       if (key) row.key = key;
       rows.push(row);
     } else if (!isSiwc && row.key !== key && decryptKey(row.key) !== decryptKey(key)) {
-      throw new Error(`模型 ${model} 已使用此地址的另一套 API 凭据。本次添加未保存，请复用已有连接或先移除冲突模型。`);
+      if (connectionId || !key || !confirmReplacement) {
+        throw new Error(`模型 ${model} 已使用此地址的另一套 API 凭据。本次未保存。请复用该模型的连接，或在新连接中输入要替换的 API Key。`);
+      }
+      replacements.push(model);
+      row.key = key;
     }
     // A size the service reports fills only an unset one, so a user's choice survives a refetch.
     const reported = contextTokensOf(details.contextTokens);
@@ -282,6 +300,7 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
     else delete row.reasoningEfforts;
     saved.push(publicRow(row));
   }
+  if (replacements.length) return confirmAndSave({ previous, rows, saved, replacements, baseUrl }, confirmReplacement);
   write(rows);
   return saved;
 }

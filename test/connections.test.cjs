@@ -221,6 +221,47 @@ test('refreshing the same API model preserves credentials and rejects any confli
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))[0].key, JSON.parse(original)[0].key);
 });
 
+test('explicit API key rotation confirms only changed models and commits the batch together', async context => {
+  const { connections } = desktopConnections(context);
+  const baseUrl = 'https://example.test/private-path/v1';
+  const models = [{ id: 'gpt' }, { id: 'other' }];
+  const [gpt, other] = connections.saveDiscoveredModels({ baseUrl, apiKey: 'first', models });
+  connections.setContextTokens(gpt.id, 123000);
+  connections.setImageSupport(gpt.id, false);
+  connections.setReasoningEfforts(gpt.id, ['high']);
+  const original = connections.listConnections();
+  const input = { baseUrl, apiKey: 'second', models: [{ id: 'new' }, { id: 'gpt', supportsImages: true }] };
+  const cancel = await connections.saveDiscoveredModels(input, async prompt => {
+    assert.deepEqual(prompt, { host: 'example.test', models: ['gpt'] });
+    return false;
+  });
+  assert.equal(cancel, null);
+  assert.deepEqual(connections.listConnections(), original);
+  const [added, rotated] = await connections.saveDiscoveredModels(input, async () => true);
+  assert.deepEqual(rotated, original[0]);
+  assert.equal(connections.getConnection(gpt.id).apiKey, 'second');
+  assert.equal(connections.getConnection(added.id).apiKey, 'second');
+  assert.equal(connections.getConnection(other.id).apiKey, 'first');
+  const unexpected = () => assert.fail('No replacement should be offered');
+  connections.saveDiscoveredModels(input, unexpected);
+  for (const source of [{ connectionId: other.id }, { baseUrl, apiKey: '   ' }]) {
+    assert.throws(() => connections.saveDiscoveredModels({ ...source, models: [models[0]] }, unexpected), /另一套 API 凭据/);
+  }
+  assert.equal(connections.getConnection(gpt.id).apiKey, 'second');
+});
+
+test('approval cannot overwrite a competing change to a connection', async context => {
+  const { connections } = desktopConnections(context);
+  const input = { baseUrl: 'https://example.test/v1', models: [{ id: 'gpt' }] };
+  const [gpt] = connections.saveDiscoveredModels({ ...input, apiKey: 'first' });
+  await assert.rejects(connections.saveDiscoveredModels({ ...input, apiKey: 'second' }, async () => {
+    connections.setImageSupport(gpt.id, true);
+    return true;
+  }), /确认期间模型连接已变更/);
+  assert.equal(connections.getConnection(gpt.id).apiKey, 'first');
+  assert.equal(connections.getConnection(gpt.id).supportsImages, true);
+});
+
 test('keeps SIWC and API key connections separate for the same model', async context => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-siwc-connections-'));
   context.after(() => fs.rmSync(directory, { recursive: true, force: true }));

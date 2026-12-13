@@ -487,8 +487,12 @@ $('selectAll').onchange = () => {
 $('form').onsubmit = event => {
   event.preventDefault();
   const input = { ...sourceInput(), models: availableModels.filter(model => selectedModels.has(model.id)) };
-  runBusy('正在添加模型…', async () => {
+  runBusy('正在保存模型…', async () => {
     const saved = await api.saveDiscovered(input);
+    if (saved === null) {
+      $('status').textContent = '已取消，本批更改未保存。';
+      return;
+    }
     sourceMode = saved[0].authType === 'siwc' ? 'siwc' : 'saved';
     sourceId = saved[0].id;
     $('baseUrl').value = saved[0].baseUrl;
@@ -499,7 +503,7 @@ $('form').onsubmit = event => {
     await renderConnections();
     const host = new URL(saved[0].baseUrl);
     const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
-    $('status').textContent = `已添加 ${saved.length} 个模型。重启 Antigravity Lab 后，可在模型菜单和 Orchestrator Settings 中选择。` +
+    $('status').textContent = `已保存 ${saved.length} 个模型。重启 Antigravity Lab 后刷新模型菜单和 Orchestrator Settings。` +
       (cleartext ? '该地址使用未加密的 HTTP，API Key 和对话会在内网中明文传输。' : '');
   });
 };

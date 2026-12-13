@@ -436,15 +436,16 @@
       if (busy || (sourceMode === 'siwc' && accountLocked) || !selectedModels.size) return;
       const input = { ...sourceInput(), models: availableModels.filter(m => selectedModels.has(m.id)),
         ...(sourceMode === 'siwc' && discoveredSiwcAccountId && { siwcAccountId: discoveredSiwcAccountId }) };
-      void runBusy(txt('正在添加模型…', 'Adding models…'), async () => {
+      void runBusy(txt('正在保存模型…', 'Saving models…'), async () => {
         const saved = await api.saveDiscovered(input);
+        if (saved === null) return setStatus(txt('已取消，本批更改未保存。', 'Cancelled. No changes saved.'));
         await renderConnections();
         resetSource(false, { clearStatus: false });
         const host = new URL(saved[0].baseUrl);
         const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
         setStatus(txt(
-          `已添加 ${saved.length} 个模型。重启 Antigravity Lab 后生效。`,
-          `Added ${saved.length} model(s). Restart Antigravity Lab to apply.`,
+          `已保存 ${saved.length} 个模型。重启 Antigravity Lab 后刷新模型菜单。`,
+          `Saved ${saved.length} model(s). Restart Antigravity Lab to refresh the model menu.`,
         ) + (cleartext ? txt(' 该地址使用未加密 HTTP，凭据与对话在内网明文传输。', ' Unencrypted HTTP sends keys & messages in cleartext.') : ''));
       });
     });
