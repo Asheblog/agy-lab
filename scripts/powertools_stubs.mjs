@@ -164,6 +164,9 @@ export function projectInfo() {
 export async function checkForUpdates({ currentVersion = '' } = {}) {
   return { status: 'current', version: currentVersion, labManaged: true };
 }
+export const compareVersions = () => 0;
+export const isPackageVersion = () => false;
+export const isSameMajorVersion = () => false;
 export function createUpdateCheckStore() {
   const current = { status: 'current', labManaged: true };
   return {

@@ -20,11 +20,11 @@ if (!result.compatible) {
 }
 
 // Same scope as the localization project's CDP injection: only the app's own top-level pages.
-// The page origin's port is chosen at runtime, so the scope checks the loopback HTTPS host instead.
+// The page origin's port is chosen at runtime, so the scope checks the loopback host instead.
 const script = `(() => {
 ${isAppPath.toString()}
 function loadChinese() {
-  if (window.top !== window || location.protocol !== 'https:' || location.hostname !== '127.0.0.1'
+  if (window.top !== window || !['http:', 'https:'].includes(location.protocol) || location.hostname !== '127.0.0.1'
     || !isAppPath(location.pathname)) return;
 ${await createRuntimeScript()}
 }

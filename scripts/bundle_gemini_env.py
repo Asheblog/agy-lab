@@ -38,6 +38,10 @@ ENV_LOADS = {
         (0x2B8EF88, "406500b000e41c91e10b7fb22fc65597"),
         (0x2B8F7A0, "e06900f000b40091c10280d229c45597"),
     ),
+    ("darwin", "arm64", "2.40.0"): (
+        (0x2F7D268, "2058009000703291e10b7fb25b1d4697"),
+        (0x2F7DD50, "e05c00b000240791c10280d2a11a4697"),
+    ),
     ("darwin", "x64", "2.38.0"): (
         (0x30D0DCD, "488d050d3ce000bb0e000000e8e2e203fd"),
         (0x30D1713, "488d0521a6e900bb1600000090e89bd903fd"),
@@ -46,9 +50,17 @@ ENV_LOADS = {
         (0x31B6C6D, "488d050319e500bb0e000000e82293f5fc"),
         (0x31B75B3, "488d057b88ee00bb1600000090e8db89f5fc"),
     ),
+    ("darwin", "x64", "2.40.0"): (
+        (0x36DCE2D, "488d05709fc200bb0e000000e86270a3fc"),
+        (0x36DDB13, "488d052029cc00bb1600000090e87b63a3fc"),
+    ),
     ("linux", "arm64", "2.39.0"): (
         (0x8784F68, "c04efeb000b41f91e10b7fb2835e5b97"),
         (0x8785780, "6053fed000bc0f91c10280d27d5c5b97"),
+    ),
+    ("linux", "arm64", "2.40.0"): (
+        (0x8D6E068, "2034fef000ec0091e10b7fb23b9b4b97"),
+        (0x8D6EB50, "e038fed000242291c10280d281984b97"),
     ),
     ("linux", "x64", "2.38.0"): (
         (0x8C2968D, "488d05af2651fcbb0e000000e8824117fd"),
@@ -58,9 +70,17 @@ ENV_LOADS = {
         (0x8E737CD, "488d0578a541fcbb0e000000e8e26d09fd"),
         (0x8E74113, "488d053f0a4bfcbb1600000090e89b6409fd"),
     ),
+    ("linux", "x64", "2.40.0"): (
+        (0x959AF2D, "488d05f0fdf8fbbb0e000000e882deb6fc"),
+        (0x959BC13, "488d05027d02fcbb1600000090e89bd1b6fc"),
+    ),
     ("win32", "arm64", "2.39.0"): (
         (0x2EC0F18, "206900b000882091e10b7fb283734997"),
         (0x2EC1730, "e06d009000480c91c10280d27d714997"),
+    ),
+    ("win32", "arm64", "2.40.0"): (
+        (0x32C7868, "205c00b000400891e10b7fb2e3653997"),
+        (0x32C8350, "e06000b000a02291c10280d229633997"),
     ),
     ("win32", "x64", "2.38.0"): (
         (0x33C170D, "488d05f21cea00bb0e000000e8e2dad6fc"),
@@ -69,6 +89,10 @@ ENV_LOADS = {
     ("win32", "x64", "2.39.0"): (
         (0x34AEB8D, "488d058f13ef00bb0e000000e80214c8fc"),
         (0x34AF4D3, "488d058894f800bb1600000090e8bb0ac8fc"),
+    ),
+    ("win32", "x64", "2.40.0"): (
+        (0x39DDE8D, "488d05c77acc00bb0e000000e8c25675fc"),
+        (0x39DEB73, "488d056715d600bb1600000090e8db4975fc"),
     ),
 }
 
@@ -131,12 +155,12 @@ def _image(stream, platform, arch):
 def _mapped_windows_padding(image, start, end):
     if start < image.size_of_headers:
         section_table_end = image.section_table_offset + image.section_count * 40
-        if not section_table_end <= start < end <= image.size_of_headers:
+        image.stream.seek(0, 2)
+        if not section_table_end <= start < end <= min(image.size_of_headers, image.stream.tell()):
             raise ValueError("Gemini environment literals cross a PE header boundary")
         return
-    if not any(name == ".rdata" and va <= start < end <= va + raw_size
-               for name, va, _, _, raw_size in image.sections):
-        raise ValueError("Gemini environment literals are outside the file-backed .rdata section")
+    if not image.has_file_backed_range(image.readonly_sections, start, end):
+        raise ValueError("Gemini environment literals are outside file-backed read-only sections")
     image.ensure_section_mapped(start, end - start)
 
 
@@ -166,7 +190,7 @@ def patch_gemini_env(binary_path, platform, arch, version):
         raise ValueError(f"unsupported Gemini environment layout: {platform} {arch} {version}")
     storage = STORAGE_LAYOUTS[platform, arch][version]
     cave = storage.cave_offset if platform == "darwin" and arch == "arm64" else storage.cave_rva
-    active_names = {"unified"} if version == "2.39.0" else {"byok"}
+    active_names = {entry.literal for entry in storage.loads} | {entry.literal for entry in storage.pointers}
     prefix, _ = literal_block(STORAGE_LITERALS, active_names)
     if tuple(map(len, NATIVE_NAMES)) != tuple(map(len, LAB_NAMES)):
         raise ValueError("Gemini environment names must preserve the native lengths")

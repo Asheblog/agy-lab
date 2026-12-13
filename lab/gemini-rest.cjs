@@ -6,7 +6,7 @@ const { geminiConversationId } = require('./gemini-session.cjs');
 const { resolveVariant, variantsFor } = require('./native-models.cjs');
 const { CLI_SIGNATURE_PREFIX, PLACEHOLDER_SIGNATURE } = require('./native-signatures.cjs');
 
-const STREAM_PATH = /^\/v1beta\/models\/(?:(?:127\.0\.0\.1|localhost)(?::\d+)?\/models\/)?(agy-ext-[a-z0-9-]+):streamGenerateContent$/;
+const STREAM_PATH = /^\/(?:v1|v1beta|v1alpha)\/models\/(?:(?:127\.0\.0\.1|localhost)(?::\d+)?\/models\/)?(agy-ext-[a-z0-9-]+):streamGenerateContent$/;
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const MAX_UINT64 = 2n ** 64n - 1n;
 

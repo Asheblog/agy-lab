@@ -84,7 +84,7 @@ def find_renderer(binary):
 
 def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_scope_bridge=False):
     # The local Hub owns the key setting. SSH and WSL servers do not get a desktop REST client.
-    local_gemini = version in ("2.38.0", "2.39.0")
+    local_gemini = version in ("2.38.0", "2.39.0", "2.40.0")
     if local_gemini:
         from bundle_gemini_env import patch_gemini_env
         from bundle_gemini_exec import patch_gemini_executor

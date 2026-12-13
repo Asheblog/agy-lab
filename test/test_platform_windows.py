@@ -14,7 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from bundle_context import WINDOWS_X64_CAP_PATCHES  # noqa: E402
 from bundle_login import WINDOWS_X64_LAYOUTS  # noqa: E402
+import platform_windows  # noqa: E402
 from platform_windows import (  # noqa: E402
+    WINDOWS_ARM64_INPUT_SHA256,
     WINDOWS_INPUT_SHA256,
     WINDOWS_UNPACKED_TREE_SHA256,
     extract_zip_safely,
@@ -57,6 +59,15 @@ class WindowsVersionTablesTest(unittest.TestCase):
         self.assertEqual(set(WINDOWS_X64_CAP_PATCHES), expected)
         self.assertEqual(set(WINDOWS_INPUT_SHA256), expected)
         self.assertEqual(set(WINDOWS_UNPACKED_TREE_SHA256), expected)
+
+    def test_240_registers_only_the_verified_architecture_helper(self):
+        x64 = WINDOWS_INPUT_SHA256["2.40.0"]
+        arm64 = WINDOWS_ARM64_INPUT_SHA256["2.40.0"]
+        self.assertEqual(x64["bin/agy-desktop-helper.exe"],
+                         "125fd887bcfa15de22b4c909b4c64f2b05f912f593b2e7e98b41354b94c07a4e")
+        self.assertNotIn("bin/agy-desktop-helper.exe", arm64)
+        self.assertEqual(x64["app.asar"], arm64["app.asar"])
+        self.assertIn("2.40.0", WINDOWS_UNPACKED_TREE_SHA256)
 
 
 class InstallerSubjectTest(unittest.TestCase):
@@ -154,6 +165,29 @@ class WindowsSourceTest(unittest.TestCase):
              patch("platform_windows.WINDOWS_UNPACKED_TREE_SHA256", {"2.39.0": unpacked_tree_digest()}):
             self.assertEqual(identify_verified_source(self.source), "2.39.0")
 
+    def test_240_verifies_registered_helper_and_rejects_unlisted_executables(self):
+        for arch, machine in (("x64", 0x8664), ("arm64", 0xAA64)):
+            with self.subTest(arch=arch):
+                server = write_fixture(self.resources, "bin/language_server.exe", minimal_pe(machine) + b"server")
+                hashes = {
+                    "app.asar": hashlib.sha256((self.resources / "app.asar").read_bytes()).hexdigest(),
+                    "bin/language_server.exe": hashlib.sha256(server.read_bytes()).hexdigest(),
+                }
+                helper = self.resources / "bin/agy-desktop-helper.exe"
+                if helper.exists():
+                    helper.unlink()
+                if arch == "x64":
+                    helper.write_bytes(b"verified helper")
+                    hashes["bin/agy-desktop-helper.exe"] = hashlib.sha256(helper.read_bytes()).hexdigest()
+                table = "WINDOWS_INPUT_SHA256" if arch == "x64" else "WINDOWS_ARM64_INPUT_SHA256"
+                with patch.object(platform_windows, table, {"2.40.0": hashes}), \
+                     patch.object(platform_windows, "WINDOWS_UNPACKED_TREE_SHA256", {"2.40.0": unpacked_tree_digest()}):
+                    self.assertEqual(identify_verified_source(self.source), "2.40.0")
+                    helper.write_bytes(b"unverified helper")
+                    expected = "SHA-256 mismatch" if arch == "x64" else "unexpected or missing"
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        identify_verified_source(self.source)
+
     def test_rejects_changed_asar(self):
         write_fixture(self.resources, "app.asar", b"different archive")
         with self.assertRaisesRegex(RuntimeError, r"app\.asar does not match"):
@@ -177,6 +211,56 @@ class WindowsSourceTest(unittest.TestCase):
         write_fixture(self.resources, "bin/extra.PS1", b"unexpected script")
         with self.assertRaisesRegex(RuntimeError, r"unexpected or missing key executable files.*extra\.PS1"):
             identify_verified_source(self.source)
+
+
+class WindowsHelperBuildTest(unittest.TestCase):
+    def test_build_copies_only_the_registered_verified_helper(self):
+        dist = Path(__file__).resolve().parents[1] / "dist"
+        dist.mkdir(exist_ok=True)
+        for arch, machine in (("x64", 0x8664), ("arm64", 0xAA64)):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory(prefix="test-win-240-", dir=dist) as tmp:
+                root = Path(tmp)
+                source = root / "source"
+                write_fixture(source, "Antigravity.exe", b"official")
+                resources = source / "resources"
+                files = {"app.asar": b"archive", "bin/language_server.exe": minimal_pe(machine)}
+                if arch == "x64":
+                    files["bin/agy-desktop-helper.exe"] = b"verified helper"
+                for name, contents in files.items():
+                    write_fixture(resources, name, contents)
+                write_fixture(resources, "app.asar.unpacked/nested/file.bin", b"unpacked")
+                hashes = {name: hashlib.sha256(contents).hexdigest() for name, contents in files.items()}
+                archive = write_fixture(root, "electron.zip", b"fixture")
+                checksums = write_fixture(root, "checksums.txt", b"fixture")
+                output = root / "output"
+
+                def run(*args):
+                    if args[1] == "extract":
+                        app = Path(args[3])
+                        app.mkdir()
+                        (app / "package.json").write_text('{"version":"2.40.0"}', encoding="utf-8")
+                    else:
+                        Path(args[3]).write_bytes(b"repacked")
+
+                def extract(_archive, target):
+                    (target / "electron.exe").write_bytes(minimal_pe(machine))
+                    (target / "version").write_text(platform_windows.EXPECTED_ELECTRON_VERSION, encoding="ascii")
+
+                table = "WINDOWS_INPUT_SHA256" if arch == "x64" else "WINDOWS_ARM64_INPUT_SHA256"
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(platform_windows, table, {"2.40.0": hashes}))
+                    stack.enter_context(patch.object(platform_windows, "WINDOWS_UNPACKED_TREE_SHA256", {"2.40.0": unpacked_tree_digest()}))
+                    stack.enter_context(patch.object(platform_windows, "find_asar", return_value=["asar"]))
+                    stack.enter_context(patch.object(platform_windows, "run", side_effect=run))
+                    stack.enter_context(patch.object(platform_windows, "extract_zip_safely", side_effect=extract))
+                    for name in ("verified_electron_archive", "install_lab", "patch_login", "patch_context_cap",
+                                 "patch_desktop_renderer", "strip_pe_signature", "write_build_info"):
+                        stack.enter_context(patch.object(platform_windows, name))
+                    platform_windows.build(source, archive, checksums, output)
+                result = output / "resources/bin/agy-desktop-helper.exe"
+                self.assertEqual(result.exists(), arch == "x64")
+                if arch == "x64":
+                    self.assertEqual(result.read_bytes(), b"verified helper")
 
 
 class UnpackedTreeHashTest(unittest.TestCase):

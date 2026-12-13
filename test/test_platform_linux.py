@@ -429,7 +429,7 @@ class LinuxSourceTest(unittest.TestCase):
 
 class LinuxVersionAndArchiveTest(unittest.TestCase):
     def test_registered_app_versions_are_supported_by_the_shared_elf_patch(self):
-        self.assertEqual(set(LINUX_APP_SHA256), {"2.36.0", "2.37.0", "2.38.0", "2.39.0"})
+        self.assertEqual(set(LINUX_APP_SHA256), {"2.36.0", "2.37.0", "2.38.0", "2.39.0", "2.40.0"})
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_UNPACKED_TREE_SHA256))
         self.assertLessEqual(set(LINUX_APP_SHA256), set(LINUX_X64_SERVER_SHA256))
 

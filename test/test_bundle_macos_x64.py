@@ -20,7 +20,24 @@ def make_macho(vmaddr=0x100000000, fileoff=0, filesz=0x80):
     struct.pack_into("<II", data, 32, 0x19, 72)
     data[40:46] = b"__TEXT"
     struct.pack_into("<Q", data, 56, vmaddr)
+    struct.pack_into("<Q", data, 64, filesz)
     struct.pack_into("<QQ", data, 72, fileoff, filesz)
+    return data
+
+
+def make_segmented_macho():
+    data = bytearray(0x500)
+    data[:8] = bytes.fromhex("cffaedfe07000001")
+    segments = (
+        (b"__TEXT", 0, 0x300, 0, 0x300),
+        (b"__DATA_CONST", 0x1000, 0x100, 0x300, 0x100),
+        (b"__DATA", 0x2000, 0x80, 0x400, 0x80),
+        (b"__LINKEDIT", 0x3000, 0x80, 0x480, 0x80),
+    )
+    struct.pack_into("<II", data, 16, len(segments), len(segments) * 72)
+    for index, (name, rva, vmsize, offset, size) in enumerate(segments):
+        struct.pack_into("<II16sQQQQ", data, 32 + index * 72, 0x19, 72, name,
+                         MachOX64Image.BASE + rva, vmsize, offset, size)
     return data
 
 
@@ -60,6 +77,25 @@ class MachOX64ImageTest(unittest.TestCase):
                 image.read_rva(rva, size)
         with self.assertRaises(ValueError):
             image.write_rva(0x7F, b"no")
+
+    def test_data_const_uses_its_file_mapping_and_rejects_other_segments(self):
+        stream = io.BytesIO(make_segmented_macho())
+        image = MachOX64Image(stream)
+        image.write_rva(0x1010, b"test")
+        self.assertEqual(image.read_rva(0x1010, 4), b"test")
+        self.assertEqual(stream.getvalue()[0x310:0x314], b"test")
+        for rva, size in ((0x2FE, 4), (0x10FE, 4), (0x2000, 4), (0x3000, 4)):
+            with self.subTest(rva=rva), self.assertRaises(ValueError):
+                image.read_rva(rva, size)
+
+    def test_rejects_invalid_or_overlapping_patch_segments(self):
+        for field_offset, value in ((32 + 72 + 24, MachOX64Image.BASE + 0x200),
+                                    (32 + 72 + 32, 0x80),
+                                    (32 + 72 + 40, 0x4F0)):
+            data = make_segmented_macho()
+            struct.pack_into("<Q", data, field_offset, value)
+            with self.subTest(field_offset=field_offset), self.assertRaises(ValueError):
+                MachOX64Image(io.BytesIO(data))
 
     def test_rejects_other_arch_and_unexpected_text_mapping(self):
         arm64 = make_macho()

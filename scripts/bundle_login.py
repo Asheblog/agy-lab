@@ -212,6 +212,30 @@ MACOS_2_39 = MacLayout(
     ),
 )
 
+MACOS_2_40 = MacLayout(
+    cave_offset=0x84A3000,
+    native_account_offset=0x3A37A25,
+    native_fallback_offset=0x39D76ED,
+    native_plugin_offset=0x3AE31BE,
+    native_byok_offset=0x3AAB569,
+    native_unified_offset=0x3AE2533,
+    loads=(
+        MacLoad(0x1DA02F8, "a0e400f000942891610180d2", 0, "account"),
+        MacLoad(0x1DA0314, "a0e400f000942891610180d2", 0, "account"),
+        MacLoad(0x1DA0344, "a2e400f042942891630180d2", 2, "account"),
+        MacLoad(0x1DA045C, "08ea00d008cd1491690280d2", 8, "unified"),
+        MacLoad(0x1D267D4, "85e500b0a5b41b91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x1D6236C, "a5e300b0a5b41b91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x1D68AC8, "63e300f063b41b91e40b40b2", 3, "fallback", 4),
+        MacLoad(0xD34A74, "036801f063942891640180d2", 3, "account"),
+        MacLoad(0xD34F54, "036801f063942891640180d2", 3, "account"),
+        MacLoad(0xD363C8, "036801b063942891640180d2", 3, "account"),
+        MacLoad(0xFAD0A8, "435401d063942891640180d2", 3, "account"),
+        MacLoad(0xD346C4, "616d01f021f80691620280d2", 1, "plugin"),
+    ),
+    pointers=(MacPointer(0x84B4E60, "plugin"), MacPointer(0x84B4E70, "byok")),
+)
+
 MACOS_LAYOUTS = {
     "2.35.1": MACOS_2_35,
     "2.35.2": MACOS_2_35,
@@ -219,6 +243,7 @@ MACOS_LAYOUTS = {
     "2.37.0": MACOS_2_37,
     "2.38.0": MACOS_2_38,
     "2.39.0": MACOS_2_39,
+    "2.40.0": MACOS_2_40,
 }
 
 
@@ -452,6 +477,35 @@ WINDOWS_X64_LAYOUTS = {
             X64Pointer(0x4DA6DA0, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
+    "2.40.0": X64Layout(
+        cave_rva=0x400, account_rva=0x400, fallback_rva=0x40C,
+        plugin_rva=0x415, byok_rva=0x429, unified_rva=0x43A,
+        original_account_rva=0x465AF55, original_fallback_rva=0x45FA941,
+        original_plugin_rva=0x4708248, original_byok_rva=0x46CF72E, original_unified_rva=0x4707597,
+        loads=(
+            X64LeaPatch(0x239840C, "488d05422b2c02", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x2398436, "488d05182b2c02", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x239847A, "488d0dd42a2c02", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x2398618, "488d1578ef3602", "unified", "authclient.NewAuthClient"),
+            X64LeaPatch(0xFD1266, "488d15e89c6803", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0xFD1766, "488d15e8976803", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0xFD2E31, "488d151d816803", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x1298DF1, "488d155d213c03", "account", "sandboxproxy.defaultNeedsAuthCachePath"),
+            X64LeaPatch(0x230CCFA, "488d1540dc2e02", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x23555A5, "488d1595532a02", "fallback", "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LeaPatch(0x235CEE7, "488d1553da2902", "fallback", "codeassistclient.DefaultTokenFilePath"),
+            X64LeaPatch(0xFD0EB9, "488d1d88737303", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x230CCEE, "48c78424b000000007000000", 8, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x2355599, "48c784248000000007000000", 8, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LengthPatch(0x235CEDE, "48c744244007000000", 5, "codeassistclient.DefaultTokenFilePath"),
+        ),
+        pointers=(
+            X64Pointer(0x50187F0, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            X64Pointer(0x5018800, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
 
 
@@ -481,6 +535,33 @@ WINDOWS_ARM64_LAYOUTS = {
         pointers=(
             Arm64Pointer(0x45EAC70, "plugin", "authstore.newUnscopedPluginAuthStore"),
             Arm64Pointer(0x45EAC80, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
+    # 2.40.0 uses the read-only .eh_fram section's file-alignment tail.
+    "2.40.0": Arm64Layout(
+        cave_rva=0xCC57080,
+        native_account_rva=0x3E01BE5,
+        native_fallback_rva=0x3DA1967,
+        native_plugin_rva=0x3EAE27E,
+        native_byok_rva=0x3E75EDB,
+        native_unified_rva=0x3EAD5F3,
+        loads=(
+            Arm64Load(0x202A5E8, "a0ee00f000942f91610180d2", 0, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x202A604, "a0ee00f000942f91610180d2", 0, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x202A634, "a2ee00f042942f91630180d2", 2, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x202A74C, "08f400f008cd1791690280d2", 8, "unified", function="authclient.NewAuthClient"),
+            Arm64Load(0xF17E64, "437701d063942f91640180d2", 3, "account", function="authstore.pluginFallbackPath"),
+            Arm64Load(0xF18344, "437701b063942f91640180d2", 3, "account", function="authstore.geminiAPIKeyFallbackPath"),
+            Arm64Load(0xF197B8, "4377019063942f91640180d2", 3, "account", function="authstore.scopeFilePath"),
+            Arm64Load(0x1190A18, "836301b063942f91640180d2", 3, "account", function="sandboxproxy.defaultNeedsAuthCachePath"),
+            Arm64Load(0x1FB0AB4, "85ef00b0a59c2591e60b40b2", 5, "fallback", 6, "codeassistclient.DefaultKeyringMarkerPath"),
+            Arm64Load(0x1FEC650, "a5ed00b0a59c2591e60b40b2", 5, "fallback", 6, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            Arm64Load(0x1FF2DB8, "63ed00f0639c2591e40b40b2", 3, "fallback", 4, "codeassistclient.DefaultTokenFilePath"),
+            Arm64Load(0xF17AB4, "a17c01f021f80991620280d2", 1, "plugin", function="authstore.keychainAvailable"),
+        ),
+        pointers=(
+            Arm64Pointer(0x47BD3F0, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            Arm64Pointer(0x47BD400, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
 }
@@ -522,6 +603,7 @@ class PE64Image:
             self.certificate_directory_offset = self.optional_offset + 112 + 4 * 8
         self.sections = []
         self.executable_sections = []
+        self.readonly_sections = []
         stream.seek(self.section_table_offset)
         for _ in range(section_count):
             raw = stream.read(40)
@@ -530,8 +612,11 @@ class PE64Image:
             name = raw[:8].rstrip(b"\0").decode("ascii", "replace")
             virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from("<IIII", raw, 8)
             self.sections.append((name, virtual_address, virtual_size, raw_offset, raw_size))
-            if struct.unpack_from("<I", raw, 36)[0] & 0x20000000:  # IMAGE_SCN_MEM_EXECUTE
+            characteristics = struct.unpack_from("<I", raw, 36)[0]
+            if characteristics & 0x20000000:  # IMAGE_SCN_MEM_EXECUTE
                 self.executable_sections.append(self.sections[-1])
+            if name != ".pdata" and characteristics & 0xE2000000 == 0x40000000:
+                self.readonly_sections.append(self.sections[-1])
 
     def rva_to_offset(self, rva):
         if rva < self.size_of_headers:
@@ -544,6 +629,14 @@ class PE64Image:
                     raise ValueError(f"RVA {rva:#x} is outside the file-backed part of its section")
                 return raw_offset + delta
         raise ValueError(f"RVA {rva:#x} is not mapped by the PE section table")
+
+    def has_file_backed_range(self, sections, start, end):
+        if not 0 <= start < end:
+            return False
+        self.stream.seek(0, 2)
+        file_size = self.stream.tell()
+        return any(va <= start < end <= va + raw_size and raw_offset + end - va <= file_size
+                   for _, va, _, raw_offset, raw_size in sections)
 
     def ensure_section_mapped(self, rva, size):
         """Extend a section over its file-backed tail without crossing a mapping boundary."""
@@ -572,6 +665,8 @@ class PE64Image:
             self.sections[index] = (name, va, new_size, raw_offset, raw_size)
             self.executable_sections = [self.sections[index] if section[1] == va else section
                                         for section in self.executable_sections]
+            self.readonly_sections = [self.sections[index] if section[1] == va else section
+                                      for section in self.readonly_sections]
             return
         raise ValueError(f"PE range at {rva:#x} is outside file-backed sections")
 

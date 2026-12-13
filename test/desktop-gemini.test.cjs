@@ -126,10 +126,18 @@ test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Cod
   assert.equal((await send(endpoint, 'not-the-local-key')).status, 401);
   assert.equal((await send('/unknown', env.AGY_LAB_GM_KEY)).status, 404);
   assert.equal((await send('/v1beta/models/gemini:streamGenerateContent', env.AGY_LAB_GM_KEY)).status, 404);
-  const accepted = await send(endpoint, env.AGY_LAB_GM_KEY);
-  assert.match(await accepted.text(), /"text":"ok"/);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].connection.apiKey, 'external-only');
+  for (const url of [
+    endpoint,
+    '/v1/models/agy-ext-abc-high:streamGenerateContent',
+    '/v1alpha/models/agy-ext-abc-high:streamGenerateContent',
+  ]) {
+    const accepted = await send(url, env.AGY_LAB_GM_KEY);
+    assert.equal(accepted.status, 200);
+    assert.match(await accepted.text(), /"text":"ok"/);
+  }
+  assert.equal((await send('/v99/models/agy-ext-abc-high:streamGenerateContent', env.AGY_LAB_GM_KEY)).status, 404);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(call => call.connection.apiKey === 'external-only'));
   assert.equal(JSON.stringify(calls).includes(env.AGY_LAB_GM_KEY), false);
   assert.equal((await send('/v1internal:ordinary', 'native-header')).status, 200);
   assert.deepEqual(upstreamHits, ['/v1internal:ordinary']);

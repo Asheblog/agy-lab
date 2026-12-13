@@ -14,7 +14,7 @@ def patch_role_catalogue(source):
         rf'\(d=>{IDENT}\(d,a,b,c\),\[a,b,c\]\)\)\}}', source)
     catalog = re.search(
         rf'function ({IDENT})\(a,b\)\{{return b===void 0\?{IDENT}\(a\):{IDENT}\(a,b\)\}}\s*'
-        rf'function {IDENT}\(\{{visibleModelConfigs:a,customModels:b,modelSorts:c\}},d\)', source)
+        rf'function {IDENT}\(\{{visibleModelConfigs:a,customModels:b(?:,modelSorts:c)?\}},{IDENT}\)', source)
     if not scope or not catalog:
         raise RuntimeError("Unsupported runtime: missing Gemini model scope selector")
     return replace_one(
@@ -30,9 +30,10 @@ def patch_gemini_models(source):
     if not binding:
         raise RuntimeError("Unsupported runtime: missing Gemini user status binding")
     create, proto = binding.groups()
-    hook = r'var \{userStatus:m\}=l\(await k\(a\.getUserStatus\(\)\)\);(?=if\(!f\(\)\))'
+    hook = rf'(?:var|let) \{{userStatus:(?P<status>{IDENT})\}}=l\(await k\(a\.getUserStatus\(\)\)\);(?=if\(!f\(\)\))'
     source = replace_one(source, hook,
-                         rf'\g<0>if(m?.isUsingLocalGeminiApiKey)m=await agyLabGeminiStatus(m,{create},{proto});',
+                         lambda m: m[0] + f'if({m["status"]}?.isUsingLocalGeminiApiKey)'
+                         f'{m["status"]}=await agyLabGeminiStatus({m["status"]},{create},{proto});',
                          "Gemini local catalogue")
     source = replace_one(source, r'modelUrl:a\.modelUrl,modelId:a\.modelId\|\|void 0',
                          r'\g<0>,agyLabByok:a.agyLabByok,agyLabKeyNative:a.agyLabKeyNative', "Gemini local model option")
@@ -58,7 +59,7 @@ def patch_gemini_models(source):
     source = replace_one(
         source,
         rf'(v=\(0,{IDENT}\.useMemo\)\(\(\)=>\{{)(if\(q&&p\)\{{var {IDENT}=k\?\.customModels\?k\.customModels\[p\]:void 0;'
-        rf'return {IDENT}\}}\}},\s*)\[q,p,k\]',
+        rf'\s*return {IDENT}\}}\}},\s*)\[q,p,k\]',
         r'\1if(l?.agyLabByok)return l.agyLabByok;if(g?.agyLabByok)return g.agyLabByok;\2[l,g,q,p,k]', "Gemini request settings",
     )
     source = replace_one(
@@ -72,8 +73,11 @@ def patch_gemini_models(source):
         r'l.modelId!=="gemini-pro-orchestrator-lab"&&l.value&&(b.plannerConfig.planModel=l.agyLabByok?.modelId??l.value,b.plannerConfig.planModel!==',
         "Gemini help model override",
     )
-    source = replace_one(source, r'"Using your Gemini API key"',
-                         r'agyLabKeyBilling(Q,\g<0>)', "Gemini billing note")
+    source = replace_one(
+        source,
+        rf'"Using your Gemini API key"(?=.{{0,1600}}?selectedModel:(?P<selected>{IDENT}),setSelectedModel:)',
+        lambda m: f'agyLabKeyBilling({m["selected"]},{m[0]})', "Gemini billing note", flags=re.S,
+    )
     helpers = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
     return replace_one(source, r'function agyLabParsePick\(value\)', lambda m: helpers + "\n" + m[0],
                        "Gemini catalogue helpers")

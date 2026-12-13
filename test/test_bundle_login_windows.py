@@ -57,6 +57,8 @@ def make_pe(certificate=False):
 
     section(0, b".text", 0x1000, 0x200)
     section(1, b".rdata", 0x3000, 0x400)
+    struct.pack_into("<I", data, section_table + 36, 0x60000020)
+    struct.pack_into("<I", data, section_table + 40 + 36, 0x40000040)
     if certificate:
         certificate_offset = len(data)
         payload = b"CERTIFICATE-TEST!"
@@ -222,6 +224,7 @@ class WindowsPEPatchTest(unittest.TestCase):
         }
         for version, layout, expected_unified in (
             ("2.39.0", WINDOWS_X64_LAYOUTS["2.39.0"], {"authclient.NewAuthClient"}),
+            ("2.40.0", WINDOWS_X64_LAYOUTS["2.40.0"], {"authclient.NewAuthClient"}),
             ("1.5.25", WINDOWS_CLI_LAYOUTS["1.5.25"], {"authclient.NewAuthClient"}),
             ("1.5.26", WINDOWS_CLI_LAYOUTS["1.5.26"], {"authclient.NewAuthClient"}),
             ("1.5.27", WINDOWS_CLI_LAYOUTS["1.5.27"], {

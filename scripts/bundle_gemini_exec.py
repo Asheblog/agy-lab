@@ -87,6 +87,8 @@ def patch_gemini_executor(binary_path, platform, arch, version):
         edits = build(pad, lookup[0], execution[0], wrapper)
         size = len(edits[0][1])
         fill = b"\xcc" if (platform, arch) == ("win32", "x64") else b"\0"
+        if platform == "win32" and not image.has_file_backed_range(image.executable_sections, pad, pad + size):
+            raise ValueError("Gemini executor padding is outside file-backed executable sections")
         if image.read_rva(pad, size) != fill * size:
             raise ValueError("Gemini executor alignment padding is occupied")
         if platform == "win32":

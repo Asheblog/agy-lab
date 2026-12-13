@@ -15,7 +15,7 @@ const SWARM_FRAME_RE = /^plugin:\/\/swarm--swarm_board-/i;
 function loopbackHttpsOrigin(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' || !LOOPBACK_HOSTS.has(parsed.hostname)) return '';
+    if (!['http:', 'https:'].includes(parsed.protocol) || !LOOPBACK_HOSTS.has(parsed.hostname)) return '';
     return parsed.origin;
   } catch {
     return '';

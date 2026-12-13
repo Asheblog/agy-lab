@@ -179,6 +179,35 @@ LINUX_X64_LAYOUTS = {
             X64Pointer(0xA0D3F20, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
+    "2.40.0": X64Layout(
+        cave_rva=0x9D00D00, account_rva=0x9D00D00, fallback_rva=0x9D00D0C,
+        plugin_rva=0x9D00D15, byok_rva=0x9D00D29, unified_rva=0x9D00D3A,
+        original_account_rva=0x54E08E8, original_fallback_rva=0x5480135,
+        original_plugin_rva=0x558C6C2, original_byok_rva=0x555454F, original_unified_rva=0x558B9FE,
+        loads=(
+            X64LeaPatch(0x8010D6C, "488d0575fb4cfd", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x8010D96, "488d054bfb4cfd", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x8010DDA, "488d0d07fb4cfd", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x8010F78, "488d157faa57fd", "unified", "authclient.NewAuthClient"),
+            X64LeaPatch(0x6D76AA6, "488d153b9e76fe", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x6D76FA6, "488d153b9976fe", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0x6D78691, "488d15508276fe", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x703F7D1, "488d1510114afe", "account", "sandboxproxy.defaultNeedsAuthCachePath"),
+            X64LeaPatch(0x7F85541, "488d15edab4ffd", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x7FCDE6B, "488d15c3224bfd", "fallback", "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LeaPatch(0x7FD57C7, "488d1567a94afd", "fallback", "codeassistclient.DefaultTokenFilePath"),
+            X64LeaPatch(0x6D766F9, "488d1dc25f81fe", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x7F85538, "48c744247007000000", 5, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x7FCDE62, "48c744244007000000", 5, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LengthPatch(0x7FD57BE, "48c744244007000000", 5, "codeassistclient.DefaultTokenFilePath"),
+        ),
+        pointers=(
+            X64Pointer(0xA5D5240, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            X64Pointer(0xA5D5250, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
 
 LINUX_X64_CAP_PATCHES = {
@@ -204,6 +233,12 @@ LINUX_X64_CAP_PATCHES = {
         sequence_rva=0x73E79FE,
         sequence_hex=WINDOWS_CAP_SEQUENCE,
         cap_rva=0x73E7A0D,
+        original_hex=WINDOWS_CAP_ORIGINAL,
+    ),
+    "2.40.0": X64ContextCapPatch(
+        sequence_rva=0x76800FE,
+        sequence_hex=WINDOWS_CAP_SEQUENCE,
+        cap_rva=0x768010D,
         original_hex=WINDOWS_CAP_ORIGINAL,
     ),
 }
@@ -237,8 +272,34 @@ LINUX_ARM64_LAYOUTS = {
             Arm64Pointer(0x97C27A0, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
+    "2.40.0": Arm64Layout(
+        cave_rva=0x5F49C00,
+        native_account_rva=0x53AAFE7,
+        native_fallback_rva=0x534AAB1,
+        native_plugin_rva=0x5456068,
+        native_byok_rva=0x541E72F,
+        native_unified_rva=0x54553DD,
+        loads=(
+            Arm64Load(0x7BA98B8, "00c0feb0009c3f91610180d2", 0, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x7BA98D4, "00c0feb0009c3f91610180d2", 0, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x7BA9904, "02c0feb0429c3f91630180d2", 2, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x7BA9A1C, "68c5fe9008750f91690280d2", 8, "unified", function="authclient.NewAuthClient"),
+            Arm64Load(0x6BDDA44, "633effb0639c3f91640180d2", 3, "account", function="authstore.pluginFallbackPath"),
+            Arm64Load(0x6BDDF24, "633effb0639c3f91640180d2", 3, "account", function="authstore.geminiAPIKeyFallbackPath"),
+            Arm64Load(0x6BDF398, "433efff0639c3f91640180d2", 3, "account", function="authstore.scopeFilePath"),
+            Arm64Load(0x6E57F28, "832afff0639c3f91640180d2", 3, "account", function="sandboxproxy.defaultNeedsAuthCachePath"),
+            Arm64Load(0x7B2FC94, "c5c0fef0a5c42a91e60b40b2", 5, "fallback", 6, "codeassistclient.DefaultKeyringMarkerPath"),
+            Arm64Load(0x7B6B90C, "e5befef0a5c42a91e60b40b2", 5, "fallback", 6, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            Arm64Load(0x7B72078, "c3befe9063c42a91e40b40b2", 3, "fallback", 4, "codeassistclient.DefaultTokenFilePath"),
+            Arm64Load(0x6BDD694, "c143ffb021a00191620280d2", 1, "plugin", function="authstore.keychainAvailable"),
+        ),
+        pointers=(
+            Arm64Pointer(0x9C0A900, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            Arm64Pointer(0x9C0A910, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
-LINUX_ARM64_CAP_RVAS = {"2.39.0": 0x7126524}
+LINUX_ARM64_CAP_RVAS = {"2.39.0": 0x7126524, "2.40.0": 0x7388F94}
 
 
 def patch_linux_server(binary_path, version, arch=None):

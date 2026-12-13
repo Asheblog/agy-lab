@@ -31,7 +31,7 @@ function send(g,k,b,c){const a=0,l=resolve(a,b,c),m=g?.modelAlias,n=g?.value,p=g
 }
 function override(c){var a,b={};a=c.isCustom&&c.label&&a?a(c.label):void 0;if(c=c.value)b={planModel:c,customModelInfoOverride:a};return b}
 function help(l,b){l.value&&(b.plannerConfig.planModel=l.value,l.value!==I.Model.GOOGLE_GEMINI_INTERNAL_BYOM&&(b.plannerConfig.customModelInfoOverride=void 0));return b.plannerConfig}
-function note(Q){return "Using your Gemini API key"}
+function note(Q){const message="Using your Gemini API key";const props={selectedModel:Q,setSelectedModel:null};return message}
 """
 
 CHECK = """

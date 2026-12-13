@@ -286,6 +286,9 @@ function patchHost(src, replaceOnce) {
 
 function patchComposerSpeed(src, replaceOnce) {
   const icon = '    function SpeedIcon({ tps }) {';
+  const speedSpan = src.includes("FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)")
+    ? "h('span', { className: 'text-sm tabular-nums agy-composer-label', 'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed))"
+    : "h('span', { className: 'text-sm tabular-nums agy-composer-label' }, `${liveSpeed} tok/s`)";
   src = replaceOnce(src, icon, `    function labComposerFallback(data) {
       const latest = speed => speed?.lastTps ?? speed?.history?.at(-1)?.tps ?? speed?.tps ?? null;
       const modelSpeed = data?.labSpeed?.models?.find(model => latest(model.speed) != null)?.speed;
@@ -313,10 +316,10 @@ ${icon}`, 'composer speed fallback');
   src = replaceOnce(src, "'aria-label': t('会话统计'), 'data-testid': 'agy-speed-stats-trigger',",
     "'aria-label': speedTip || t('会话统计'), 'data-pt-tip': speedTip, 'data-testid': 'agy-speed-stats-trigger',", 'composer speed tooltip');
   src = replaceOnce(src, `            style: { color: speedColor }
-          }, h(SpeedIcon, { tps: liveSpeed }), showSpeedLabel ? h('span', { className: 'text-sm tabular-nums agy-composer-label' }, \`\${liveSpeed} tok/s\`) : null)),`,
+          }, h(SpeedIcon, { tps: liveSpeed }), showSpeedLabel ? ${speedSpan} : null)),`,
     `            style: isDualSpeed ? undefined : { color: speedColor }
           }, isDualSpeed ? h('span', { className: 'inline-flex shrink-0', style: { color: speedColor } }, h(SpeedIcon, { tps: liveSpeed })) : h(SpeedIcon, { tps: liveSpeed }),
-            showSpeedLabel && (labSpeed ? labComposer.renderLabel(labSpeed, { h, muted: mutedIndicators, uiText }) : h('span', { className: 'text-sm tabular-nums agy-composer-label' }, \`\${liveSpeed} tok/s\`)))),`, 'composer speed labels');
+            showSpeedLabel && (labSpeed ? labComposer.renderLabel(labSpeed, { h, muted: mutedIndicators, uiText }) : ${speedSpan}))),`, 'composer speed labels');
   src = replaceOnce(src, "options.speedStats ? (tel.latestTps ?? tel.tps ?? '') : ''",
     "options.speedStats ? (globalThis.__agyLabManaged ? labComposerSignature(d) : (tel.latestTps ?? tel.tps ?? '')) : ''",
     'composer speed render signature');

@@ -21,6 +21,7 @@ ANTIGRAVITY_2360_ASAR_SHA256 = "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db
 ANTIGRAVITY_2370_ASAR_SHA256 = "7781b2aa00300902a2a3e2e5f6722eedc32216c290f426b47b767c7ce8c08e5f"
 ANTIGRAVITY_2380_ASAR_SHA256 = "2c503f76478789fdb3eb6d50fbcaa679ce3ad953fe7ac2c08a93d368981ef192"
 ANTIGRAVITY_2390_ASAR_SHA256 = "5648860bfb7c4ed5fca02c94a1f5bc3b373efd906c9b91f11eeab5b605610677"
+ANTIGRAVITY_2400_ASAR_SHA256 = "2b9919d7afadf9209fecbdff9ec967cd601a68fc562a14521ad866a99270e396"
 ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
 ANTIGRAVITY_2390_UNPACKED_TREE_SHA256 = "0c0da4f744eac2a9fa844fd0515382d325f276d5186c4e12b243de85f6b9df89"
 # Visible name only: the profile, keychain entries and URL scheme keep the "AGY Lab" identity.
@@ -132,7 +133,7 @@ LAB_PRELOAD_SNIPPET = f"""
 (() => {{
     const {{ contextBridge, ipcRenderer }} = require('electron');
     if (typeof window === 'undefined' || window !== window.top) return;
-    const isLoopbackHttps = () => location.protocol === 'https:'
+    const isLoopbackHttps = () => ['http:', 'https:'].includes(location.protocol)
         && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
     const COMMANDS = new Set([
         'google-accounts', 'google-switch', 'google-add', 'google-backup-preview',
@@ -185,7 +186,7 @@ POWERTOOLS_PRELOAD_SNIPPET = f"""
 (() => {{
     const {{ contextBridge, ipcRenderer }} = require('electron');
     if (typeof window === 'undefined' || window !== window.top) return;
-    const isLoopbackHttps = () => location.protocol === 'https:'
+    const isLoopbackHttps = () => ['http:', 'https:'].includes(location.protocol)
         && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
     contextBridge.exposeInMainWorld('__agyPowertoolsHost', (payload) => {{
         if (typeof payload === 'string' && isLoopbackHttps()) {{
@@ -548,7 +549,7 @@ def patch_error_backend(app_root):
         return replace_once(
             source, anchor,
             "        _activeLsCsrfToken = params.csrfToken;\n    }\n"
-            "    require('./lab/error-backends.cjs').setLocalErrorBackend(_activeLsPort, _activeLsCsrfToken);\n}",
+            "    require('./lab/error-backends.cjs').setLocalErrorBackend(_activeLsPort, _activeLsCsrfToken, constants_1.WINDOW_ORIGIN);\n}",
             "language server error monitoring lifecycle",
         )
 

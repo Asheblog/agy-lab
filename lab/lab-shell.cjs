@@ -1,7 +1,7 @@
 'use strict';
 
 // Injects AGY Lab's shared native-styled UI modules into eligible default-session Hub windows
-// (loopback HTTPS top-level documents only; built-in browser tabs and plugin iframes are excluded).
+// (loopback HTTP/HTTPS top-level documents only; built-in browser tabs and plugin iframes are excluded).
 // In Powertools builds, Powertools mounts these modules inside its own management page;
 // in non-Powertools builds (English / Chinese UI), lab-standalone-host.js adds a native sidebar
 // entry and full in-app management page.
@@ -26,7 +26,7 @@ function buildInjectionScript(assetsDir, { powertoolsEnabled = false } = {}) {
   const parts = [
     `(() => {
   if (typeof window === 'undefined' || window !== window.top) return;
-  if (!['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) || location.protocol !== 'https:') return;
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) || !['http:', 'https:'].includes(location.protocol)) return;
   let style = document.getElementById('agy-lab-panel-style');
   if (!style) {
     style = document.createElement('style');

@@ -12,7 +12,8 @@ from pathlib import Path
 
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
-    ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2400_ASAR_SHA256,
+    ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
     DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES,
     assert_ui_exclusive, bundle_chinese, bundle_powertools, extract_zip_safely,
     find_asar, install_lab, patch_preload_powertools, run, sha256_file, tree_sha256,
@@ -59,11 +60,20 @@ WINDOWS_INPUT_SHA256 = {
         "app.asar": ANTIGRAVITY_2390_ASAR_SHA256,
         "bin/language_server.exe": "967e455eb334c50c37c213663dd805c78ddbf530f46c47c3ab16931541927f7c",
     },
+    "2.40.0": {
+        "app.asar": ANTIGRAVITY_2400_ASAR_SHA256,
+        "bin/language_server.exe": "9120f81fc34ad378eabe75d378384c25397c9d8c1a58cc0de1538afad9e49489",
+        "bin/agy-desktop-helper.exe": "125fd887bcfa15de22b4c909b4c64f2b05f912f593b2e7e98b41354b94c07a4e",
+    },
 }
 WINDOWS_ARM64_INPUT_SHA256 = {
     "2.39.0": {
         "app.asar": ANTIGRAVITY_2390_ASAR_SHA256,
         "bin/language_server.exe": "c1f5199b0c2c0260ad9ea231be51f20d6f050344c60c07a6331ba892abb251b3",
+    },
+    "2.40.0": {
+        "app.asar": ANTIGRAVITY_2400_ASAR_SHA256,
+        "bin/language_server.exe": "e085df637f406fe0c30182abda092be5bd073d4b3ccaf766f8882d449cdd1935",
     },
 }
 WINDOWS_UNPACKED_TREE_SHA256 = {
@@ -73,6 +83,7 @@ WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.37.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.38.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.39.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
+    "2.40.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 
@@ -278,6 +289,10 @@ def build(
             default_app.unlink()
         (resources / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy2(original_server, resources / "bin" / "language_server.exe")
+        inputs = WINDOWS_INPUT_SHA256 if arch == "x64" else WINDOWS_ARM64_INPUT_SHA256
+        helper = "bin/agy-desktop-helper.exe"
+        if helper in inputs[version]:
+            shutil.copy2(original_resources / helper, resources / helper)
 
         # A portable x64 build can run under emulation on Windows ARM64. The
         # runtime selects the server that matches the chosen WSL distro.

@@ -3,11 +3,12 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
+const Module = require('node:module');
 const path = require('node:path');
 const { test } = require('node:test');
 const { createGoogleAccounts } = require('../lab/google-accounts.cjs');
 const { verifyRenewedGoogleProfile } = require('../lab/google-backup.cjs');
-const { clearPreviousRenewal, createNativeRenewal } = require('../lab/google-native-refresh.cjs');
+const { clearPreviousRenewal, createNativeRenewal, refreshWithLanguageServer } = require('../lab/google-native-refresh.cjs');
 const { AICODE_SCOPE } = require('../lab/google-oauth.cjs');
 
 const readyLog = 'Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set';
@@ -96,6 +97,30 @@ async function nativeSignIns({ accounts, slot }, expiry, metadata = {}) {
   await accounts.list();
   return current;
 }
+
+test('allows the 2.40 native server to enter isolated file-only renewal', () => {
+  const modulePath = require.resolve('../lab/google-native-refresh.cjs');
+  const originalLoad = Module._load;
+  const sentinel = new Error('isolated renewal entry verified');
+  let version = '2.40.0';
+  let received;
+  Module._load = function (request, parent, isMain) {
+    if (parent?.filename === modulePath) {
+      if (request === 'electron') return { app: { getVersion: () => version } };
+      if (request === '../languageServer.js') return { LS_BINARY: 'fixture-language-server' };
+      if (request === '../lsDefaults.js') return { baseLsArgs: options => { received = options; throw sentinel; } };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    assert.throws(() => refreshWithLanguageServer('fixture', {}), error => error === sentinel);
+    assert.deepEqual(received, { ideVersion: '2.40.0', httpsServerPort: 0, appDataDir: 'agy-lab' });
+    version = '2.41.0';
+    assert.throws(() => refreshWithLanguageServer('fixture', {}), /不支持隔离续期/);
+  } finally {
+    Module._load = originalLoad;
+  }
+});
 
 test('renews expired and near-expiry native Google accounts before replacing the current slot', async t => {
   for (const remaining of [-60000, 120000]) {

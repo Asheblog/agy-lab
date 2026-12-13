@@ -12,6 +12,7 @@ from bundle_gemini_env import ENV_LOADS
 from bundle_gemini_exec import _arm_branch, _arm_edits, _x64_edits, patch_gemini_executor
 from bundle_gemini_layouts import ARM64, LAYOUTS, X64
 from test_bundle_wsl import make_elf
+from test_bundle_login_windows import make_pe
 
 
 def branch_target(pc, code, arch):
@@ -71,6 +72,34 @@ class GeminiExecutorTest(unittest.TestCase):
                     self.assertNotEqual(binary.read_bytes(), data)
                     with self.assertRaises(ValueError):
                         patch_gemini_executor(binary, *key)
+
+    def test_windows_padding_must_be_in_a_file_backed_executable_section(self):
+        key = ('win32', 'x64', 'fixture')
+        function = (0x40, hashlib.sha256(bytes(0x40)).hexdigest())
+        execution = (0x80, hashlib.sha256(bytes(0x80)).hexdigest())
+        for name, pad, raw_offset, accepted in (
+            (b'.text', 0x1040, 0x200, True),
+            (b'malloc_h', 0x1040, 0x200, True),
+            (b'.text', 0x30C0, 0x200, False),
+            (b'.text', 0x10F0, 0x200, False),
+            (b'.text', 0x1040, 0x500, False),
+        ):
+            with self.subTest(name=name, pad=hex(pad), raw_offset=hex(raw_offset)), tempfile.TemporaryDirectory() as tmp:
+                data = make_pe()
+                data[0x188:0x190] = name.ljust(8, b'\0')
+                data[0x200:0x400] = b'\xcc' * 0x200
+                struct.pack_into('<I', data, 0x188 + 20, raw_offset)
+                binary = Path(tmp) / 'server.exe'
+                binary.write_bytes(data)
+                layout = (pad, (0x3000, *function), (0x3080, *execution))
+                with patch.dict(LAYOUTS, {key: layout}):
+                    if accepted:
+                        patch_gemini_executor(binary, *key)
+                        self.assertNotEqual(binary.read_bytes(), data)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'file-backed executable sections'):
+                            patch_gemini_executor(binary, *key)
+                        self.assertEqual(binary.read_bytes(), data)
 
     def test_unsupported_inputs(self):
         with self.assertRaises(ValueError):

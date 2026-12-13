@@ -13,7 +13,7 @@ const { applyProxyEnv } = require('./proxy-config.cjs');
 
 const FILE_STORAGE_READY = 'Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set';
 const LEGACY_FILE_STORAGE_READY = 'Using file-based token storage because SSH session detected';
-const FILE_ONLY_VERSIONS = new Set(['2.36.0', '2.37.0', '2.38.0', '2.39.0']);
+const FILE_ONLY_VERSIONS = new Set(['2.36.0', '2.37.0', '2.38.0', '2.39.0', '2.40.0']);
 const LEGACY_VERSIONS = new Set(['2.35.1', '2.35.2']);
 const HTTPS_READY = /listening on \w+ port at (\d+) for HTTPS\b/i;
 function accountError(message, properties) {

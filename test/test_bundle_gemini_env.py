@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import bundle_gemini_env as gemini
-from bundle_login import PE64Image, STORAGE_LITERALS, _arm64_load_address
+from bundle_login import PE64Image, STORAGE_LITERALS, _arm64_load_address, literal_block
 from test_bundle_login_macos import adrp_add_target
 from test_bundle_login_windows import make_pe
 from test_bundle_wsl import make_elf
@@ -27,15 +27,18 @@ def call_target(rva, code, arch):
     return rva + len(code) + struct.unpack_from("<i", code, len(code) - 4)[0]
 
 
-def fixture(arch):
+def fixture(arch, last_literal="unified"):
     key = ("linux", arch, "2.39.0")
     data = make_elf(filesz=0x300)
     data.extend(bytes(0x300 - len(data)))
     if arch == "arm64":
         struct.pack_into("<H", data, 18, 183)
-    layout = SimpleNamespace(cave_rva=0x200)
-    start = layout.cave_rva + len(STORAGE_LITERALS)
-    data[layout.cave_rva:start] = STORAGE_LITERALS
+    entry = SimpleNamespace(literal=last_literal)
+    layout = SimpleNamespace(cave_rva=0x200, loads=(entry,) if last_literal == "unified" else (),
+                             pointers=(entry,) if last_literal == "byok" else ())
+    prefix = literal_block(STORAGE_LITERALS, {last_literal})[0]
+    start = layout.cave_rva + len(prefix)
+    data[layout.cave_rva:start] = prefix
     stop = start + len(gemini.LAB_BLOCK)
     if arch == "x64":
         data[start:stop] = b"\xcc" * len(gemini.LAB_BLOCK)
@@ -56,7 +59,7 @@ class GeminiEnvironmentPatchTest(unittest.TestCase):
     def test_registered_templates_preserve_lengths_and_share_getenv_callee(self):
         supported = {
             (*target, version) for target, versions in gemini.STORAGE_LAYOUTS.items()
-            for version in ("2.38.0", "2.39.0") if version in versions
+            for version in ("2.38.0", "2.39.0", "2.40.0") if version in versions
         }
         self.assertEqual(set(gemini.ENV_LOADS), supported)
         self.assertEqual(tuple(map(len, gemini.LAB_NAMES)), tuple(map(len, gemini.NATIVE_NAMES)))
@@ -101,6 +104,19 @@ class GeminiEnvironmentPatchTest(unittest.TestCase):
                     start += len(name) + 1
                 self.assertEqual(patched, data)
 
+    def test_environment_prefix_follows_storage_layout_not_version(self):
+        for last_literal in ("byok", "unified"):
+            data, key, layout, loads = fixture("x64", last_literal)
+            start = layout.cave_rva + len(literal_block(STORAGE_LITERALS, {last_literal})[0])
+            with self.subTest(last_literal=last_literal), tempfile.TemporaryDirectory() as directory:
+                binary = Path(directory) / "language_server"
+                binary.write_bytes(data)
+                with patch.dict(gemini.ENV_LOADS, {key: loads}), patch.dict(
+                    gemini.STORAGE_LAYOUTS, {key[:2]: {key[2]: layout}},
+                ):
+                    gemini.patch_gemini_env(binary, *key)
+                self.assertEqual(binary.read_bytes()[start:start + len(gemini.LAB_BLOCK)], gemini.LAB_BLOCK)
+
     def test_refuses_unpatched_or_altered_binaries_before_writing(self):
         data, key, layout, loads = fixture("x64")
         for position, message in (
@@ -133,6 +149,34 @@ class GeminiEnvironmentPatchTest(unittest.TestCase):
         for start, end in ((0x1D0, 0x220), (0x1A0, 0x1FC), (0x31F0, 0x3220), (0x1100, 0x1140)):
             with self.subTest(start=start), self.assertRaises(ValueError):
                 gemini._mapped_windows_padding(image, start, end)
+
+    def test_windows_literals_allow_only_file_backed_readonly_data(self):
+        section = 0x188 + 40
+        for name, characteristics, accepted in (
+            (b".eh_fram", 0x40000040, True),
+            (b".rdata", 0xC0000040, False),
+            (b".rdata", 0x42000040, False),
+            (b".text", 0x60000020, False),
+            (b".pdata", 0x40000040, False),
+        ):
+            with self.subTest(name=name, characteristics=characteristics):
+                data = make_pe()
+                data[section:section + 8] = name.ljust(8, b"\0")
+                struct.pack_into("<I", data, section + 8, 0x100)
+                struct.pack_into("<I", data, section + 36, characteristics)
+                stream = io.BytesIO(data)
+                image = PE64Image(stream)
+                if accepted:
+                    gemini._mapped_windows_padding(image, 0x3100, 0x3140)
+                    self.assertEqual(image.readonly_sections[0][2], 0x140)
+                else:
+                    with self.assertRaises(ValueError):
+                        gemini._mapped_windows_padding(image, 0x3100, 0x3140)
+                    self.assertEqual(stream.getvalue(), data)
+        data = make_pe()[:0x510]
+        image = PE64Image(io.BytesIO(data))
+        with self.assertRaises(ValueError):
+            gemini._mapped_windows_padding(image, 0x3100, 0x3140)
 
     def test_macho_cave_reads_must_stay_inside_the_text_mapping(self):
         data = bytearray(0x400)

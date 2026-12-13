@@ -7,6 +7,7 @@ const active = new Map();
 let observer;
 let localPort = 0;
 let localToken;
+let localOrigin;
 
 function createClient(baseUrl, csrfToken, httpClient) {
   const { fromJson, toJson } = require('@bufbuild/protobuf');
@@ -84,27 +85,37 @@ function watchErrorBackends(start) {
 }
 
 // AuthBootstrap owns the active endpoint and receives every local/WSL start and exit.
-function setLocalErrorBackend(port, csrfToken) {
+function setLocalErrorBackend(port, csrfToken, origin = 'https://127.0.0.1') {
   const token = port ? csrfToken : undefined;
-  if (localPort === port && localToken === token) return;
+  if (localPort === port && localToken === token && localOrigin === origin) return;
   localPort = port;
   localToken = token;
+  localOrigin = origin;
   if (!token) {
     publish('local', undefined);
     return;
   }
   let manager;
+  let agent;
   const backend = createBackend(() => {
     const { Http2SessionManager, createNodeHttpClient } = require('@connectrpc/connect-node');
+    const baseUrl = `${origin}:${port}`;
+    if (origin === 'http://127.0.0.1') {
+      const { Agent } = require('node:http');
+      agent = new Agent({ keepAlive: true });
+      return createClient(baseUrl, token, createNodeHttpClient({ httpVersion: '1.1', nodeOptions: { agent } }));
+    }
     const { createPinnedConnection } = require('../actuator/nodeTransport');
     const { PINNED_LS_CERTS_PEM } = require('../actuator/pinnedLsCert');
     const host = '127.0.0.1';
-    const baseUrl = `https://${host}:${port}`;
     manager = new Http2SessionManager(baseUrl, { pingIntervalMs: 15000, pingTimeoutMs: 10000 }, {
       createConnection: () => createPinnedConnection({ host, port, pinnedCertsPem: PINNED_LS_CERTS_PEM }),
     });
     return createClient(baseUrl, token, createNodeHttpClient({ httpVersion: '2', sessionProvider: () => manager }));
-  }, () => manager?.abort(new Error('Language service changed')));
+  }, () => {
+    agent?.destroy();
+    manager?.abort(new Error('Language service changed'));
+  });
   publish('local', backend);
 }
 

@@ -480,7 +480,7 @@ test('standalone sidebar moves the trigger only when its position after Customiz
   assert.equal(writes, 2, 'moving the anchor requires exactly one more insertion');
 });
 
-test('isEligibleHubSender restricts Lab IPC strictly to top-level loopback HTTPS Hub windows', () => {
+test('isEligibleHubSender restricts Lab IPC to top-level loopback HTTP or HTTPS Hub windows', () => {
   const defaultSession = { name: 'default' };
   const otherSession = { name: 'browser-tab' };
 
@@ -498,11 +498,12 @@ test('isEligibleHubSender restricts Lab IPC strictly to top-level loopback HTTPS
   const webview = makeContents({ id: 3, session: defaultSession, url: 'https://127.0.0.1:45678/', type: 'webview' });
   assert.equal(isEligibleHubSender({ sender: webview, senderFrame: webview.mainFrame }, defaultSession), false);
 
-  // External HTTPS or plain HTTP origins must be rejected.
-  const external = makeContents({ id: 4, session: defaultSession, url: 'https://example.com/' });
-  assert.equal(isEligibleHubSender({ sender: external, senderFrame: external.mainFrame }, defaultSession), false);
   const plainHttp = makeContents({ id: 5, session: defaultSession, url: 'http://127.0.0.1:45678/' });
-  assert.equal(isEligibleHubSender({ sender: plainHttp, senderFrame: plainHttp.mainFrame }, defaultSession), false);
+  assert.equal(isEligibleHubSender({ sender: plainHttp, senderFrame: plainHttp.mainFrame }, defaultSession), true);
+  for (const url of ['http://example.com/', 'https://example.com/', 'file:///tmp/index.html']) {
+    const external = makeContents({ id: 4, session: defaultSession, url });
+    assert.equal(isEligibleHubSender({ sender: external, senderFrame: external.mainFrame }, defaultSession), false);
+  }
 });
 
 test('createLabShell injects only eligible Hub windows, routes openInHub, and broadcasts events', async () => {

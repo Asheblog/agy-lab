@@ -154,7 +154,7 @@ function makeFakeContents({ id, session, url, title = 'AGY Lab', type = 'window'
   return emitter;
 }
 
-test('powertools-electron scopes strictly to default-session loopback HTTPS Hub contents and validates IPC', async () => {
+test('powertools-electron scopes strictly to default-session loopback HTTP or HTTPS Hub contents and validates IPC', async () => {
   const defaultSession = { name: 'default' };
   const browserSession = { name: 'persist:hub-browser-1' };
   const app = new EventEmitter();
@@ -194,7 +194,8 @@ test('powertools-electron scopes strictly to default-session loopback HTTPS Hub 
   }
 
   assert.equal(loopbackHttpsOrigin('https://127.0.0.1:43123/c/abc'), 'https://127.0.0.1:43123');
-  assert.equal(loopbackHttpsOrigin('http://127.0.0.1:43123/'), '');
+  assert.equal(loopbackHttpsOrigin('http://127.0.0.1:43123/'), 'http://127.0.0.1:43123');
+  assert.equal(loopbackHttpsOrigin('http://example.com/'), '');
   assert.equal(loopbackHttpsOrigin('https://example.com/'), '');
   assert.equal(isEligibleContents(hub, defaultSession), true);
   assert.equal(isEligibleContents(browserTab, defaultSession), false);
@@ -307,6 +308,26 @@ test('powertools_bundle rejects an incompatible renderer missing required marker
     /not compatible with Agy Powertools/i,
   );
 });
+
+for (const [version, source, label] of [
+  ['2.20.5', STAGED_POWERTOOLS, "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
+  ['2.20.3', path.join(PROJECT_ROOT, 'build', 'source', 'agy-powertools-2.20.3'), "}, `${liveSpeed} tok/s`)"],
+]) {
+  test(`Powertools ${version} keeps its composer speed label after adaptation`, async t => {
+    if (!fs.existsSync(source)) return t.skip(`Powertools ${version} source is not staged locally`);
+    const dir = makeTempDir(t);
+    const renderer = path.join(dir, 'renderer.js');
+    fs.writeFileSync(renderer, CLOSED_RENDERER);
+    const { bundlePowertools } = await import(pathToFileURL(path.join(PROJECT_ROOT, 'scripts', 'powertools_bundle.mjs')).href);
+    const destination = path.join(dir, 'bundle');
+    const result = await bundlePowertools(source, renderer, destination);
+    assert.equal(result.version, version);
+    const adapted = fs.readFileSync(path.join(destination, 'lib', 'native-ui.js'), 'utf8');
+    const composerLabel = adapted.split('\n').find(line => line.includes('showSpeedLabel && (labSpeed ? labComposer.renderLabel(labSpeed,'));
+    assert.ok(composerLabel, 'the Lab composer label must be present');
+    assert.ok(composerLabel.includes(label), `the ${version} native label must remain the fallback`);
+  });
+}
 
 test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and disabled conflicting RPCs', async t => {
   if (!fs.existsSync(STAGED_POWERTOOLS)) {

@@ -268,11 +268,13 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertEqual(manifest["assets"][cli.name]["sha256"], hashlib.sha256(cli.read_bytes()).hexdigest())
             self.assertEqual(manifest["sshServerVersion"], "2.38.0")
             self.assertEqual(manifest["sshServerArm64Version"], "2.38.0")
-            self.assertEqual(manifest["supportedAntigravity"]["win32-arm64"], ["2.39.0"])
-            self.assertEqual(manifest["supportedAntigravity"]["linux-arm64"], ["2.39.0"])
+            self.assertEqual(manifest["supportedAntigravity"]["win32-arm64"], ["2.39.0", "2.40.0"])
+            self.assertEqual(manifest["supportedAntigravity"]["linux-arm64"], ["2.39.0", "2.40.0"])
             self.assertEqual(manifest["zhCompatible"], ["2.38.0"])
             self.assertIn("2.38.0", manifest["supportedAntigravity"]["darwin-arm64"])
             self.assertIn("2.39.0", manifest["supportedAntigravity"]["darwin-arm64"])
+            for target in ("darwin-arm64", "darwin-x64", "win32-x64", "win32-arm64", "linux-x64", "linux-arm64"):
+                self.assertIn("2.40.0", manifest["supportedAntigravity"][target])
             self.assertEqual(
                 manifest["assets"][lite.name]["sha256"],
                 hashlib.sha256(lite.read_bytes()).hexdigest(),

@@ -7,6 +7,8 @@ from pathlib import Path
 IDENT = r"[\w$]+"
 # The protobuf namespace is minified differently per release (G in 2.37.0, H in 2.38.0).
 UNSPECIFIED = rf"{IDENT}\.Model\.UNSPECIFIED"
+ORCH_KEY = rf'(?:"orchestratorModel"|{IDENT}\.ORCHESTRATOR_MODEL)'
+EXEC_KEY = rf'(?:"orchestratorExecutorModel"|{IDENT}\.ORCHESTRATOR_EXECUTOR_MODEL)'
 ROLE_FILTER = (
     r'var d=new Set\(b==="orchestrator"\?c\.orchestrators:c\.executors\);'
     r'(return a\.filter\(f=>[^;{}]+?f\.modelId!==void 0)'
@@ -45,7 +47,7 @@ def patch_picks(source):
     )
     return replace_one(
         source, r'(?<![\w$])function (?=[\w$]+\(a,b=!0,c\)\{var d=[\w$]+\(a,c\)\?\.modelId,'
-        r'f=[\w$]+\(\)\.settings\?\.isVisible\("orchestratorModel"\))',
+        rf'f=[\w$]+\(\)\.settings\?\.isVisible\({ORCH_KEY}\))',
         lambda m: helpers + '\nlet agyLabPicksRestored=true;\n'
         + f'const agyLabRoleMessage="{ROLE_MESSAGE}";\n'
         + 'function agyLabCheckedConfig(config){if(config===null)throw Error(agyLabRoleMessage);return config}\n'
@@ -55,16 +57,18 @@ def patch_picks(source):
 
 
 def patch_role_provider(source):
-    pref_match = re.search(rf'(?<![\w$])({IDENT})\("orchestratorModel",b\)\?\?{UNSPECIFIED},h=', source)
+    pref_match = re.search(rf'(?<![\w$])({IDENT})\(({ORCH_KEY}),b\)\?\?{UNSPECIFIED},h=', source)
     if not pref_match:
         raise RuntimeError("Unsupported runtime: missing Orchestrator settings hook")
-    pref = pref_match[1]
+    pref, plan_key = pref_match.groups()
+    exec_key = ('"orchestratorExecutorModel"' if plan_key == '"orchestratorModel"'
+                else plan_key.replace('.ORCHESTRATOR_MODEL', '.ORCHESTRATOR_EXECUTOR_MODEL'))
 
     source = replace_one(
         source,
         rf'(?<![\w$])(?P<exec>{IDENT})=\(0,(?P<react>{IDENT})\.useMemo\)\(\(\)=>(?P<gate>{IDENT})\?{IDENT}'
         rf'\((?P<props>{IDENT})\.modelOptions,"executor",(?P<roles>{IDENT})\):{IDENT},\[[^\]]+\]\),'
-        rf'(?P<show>{IDENT})=(?P<plan>{IDENT})\.length>0,'
+        rf'(?P<show>{IDENT})=(?P<modePrefix>!{IDENT}&&)?(?P<plan>{IDENT})\.length>0,'
         rf'(?P<defPlan>{IDENT})=\(0,(?P=react)\.useMemo\)\(\(\)=>(?P<pickDef>{IDENT})'
         rf'\((?P=plan),"orchestrator",(?P=roles)\),\[(?P=plan),(?P=roles)\]\),'
         rf'(?P<planIdx>{IDENT})=\(0,(?P=react)\.useMemo\)\(\(\)=>(?P=plan)\.length>0\?'
@@ -72,11 +76,12 @@ def patch_role_provider(source):
         rf'\[(?P=plan),(?P=grouped)\]\)',
         lambda m: (
             m[0].replace(
-                f'{m["show"]}={m["plan"]}.length>0,',
-                f'agyLabPlanPref={pref}("orchestratorModel",{m["gate"]}),'
-                f'agyLabExecPref={pref}("orchestratorExecutorModel",{m["gate"]}),'
+                f'{m["show"]}={m["modePrefix"] or ""}{m["plan"]}.length>0,',
+                f'agyLabPlanPref={pref}({plan_key},{m["gate"]}),'
+                f'agyLabExecPref={pref}({exec_key},{m["gate"]}),'
                 f'agyLabShowRoles={m["plan"]}.length>0||Boolean({m["gate"]}&&'
-                f'({m["props"]}.orchestratorPick?.model||agyLabPlanPref||agyLabExecPref)),{m["show"]}=agyLabShowRoles,',
+                f'({m["props"]}.orchestratorPick?.model||agyLabPlanPref||agyLabExecPref)),'
+                f'{m["show"]}={m["modePrefix"] or ""}agyLabShowRoles,',
             )
             + f',agyLabDefExec=(0,{m["react"]}.useMemo)(()=>{m["pickDef"]}({m["exec"]},"executor",{m["roles"]}),[{m["exec"]},{m["roles"]}])'
             + f',agyLabExecIdx=(0,{m["react"]}.useMemo)(()=>{m["exec"]}.length>0?{m["buildIdx"]}({m["exec"]},{m["grouped"]}):{m["emptyMap"]},[{m["exec"]},{m["grouped"]}])'
@@ -85,7 +90,7 @@ def patch_role_provider(source):
     )
     return replace_one(
         source,
-        rf'(?<![\w$])orchestratorDefaultPlanner:(?P<defPlan>{IDENT}),(?=(?:hasModelIcons:{IDENT},)?bestOfNConfig:)',
+        rf'(?<![\w$])orchestratorDefaultPlanner:(?P<defPlan>{IDENT}),(?=(?:hasModelIcons:{IDENT},)?bestOfNConfig:|orchestratorPick:{IDENT}\.orchestratorPick,hasModelIcons:)',
         r'orchestratorDefaultPlanner:\g<defPlan>,agyLabShowRoles,orchestratorDefaultExecutor:agyLabDefExec,orchestratorExecutorIndex:agyLabExecIdx,',
         "Orchestrator provider executor context",
     )
@@ -98,8 +103,8 @@ def patch_role_state(source):
         rf'planner:(?P=unspec),setOverride:void 0\}};\s*'
         rf'(?P<gate>function (?P<gateFn>{IDENT})\([^)]+\)\{{[^}}]+\}}\s*'
         rf'function {IDENT}\(a,b,c,d,f\)\{{b=(?P=gateFn)\(b\?c:void 0\);'
-        rf'var g=(?P<pref>{IDENT})\("orchestratorModel",b\)\?\?(?P=unspec),'
-        rf'h=(?P=pref)\("orchestratorExecutorModel",b)&&f&&d\.length>0(?P<tail>\)\?\?(?P=unspec);'
+        rf'var g=(?P<pref>{IDENT})\({ORCH_KEY},b\)\?\?(?P=unspec),'
+        rf'h=(?P=pref)\({EXEC_KEY},b)&&f&&d\.length>0(?P<tail>\)\?\?(?P=unspec);'
         rf'if\(!b\|\|!c\)return {IDENT};)'
         rf'b=(?P<eligible>{IDENT})\(g,a\);d=f\?(?P=eligible)\(h,d\):(?P=unspec);'
         rf'd=b!==(?P=unspec)\|\|d!==(?P=unspec);'
@@ -157,12 +162,12 @@ def patch_picker_menu(source):
         rf'(?P<head>var (?P<close>{IDENT})={IDENT}\(\).{{0,1000}}?)'
         rf'(?P<ret>return (?P<react>{IDENT})\.createElement\((?P=react)\.Fragment,null,(?P=defChoice)&&'
         rf'(?P=react)\.createElement\((?P=react)\.Fragment,null,'
-        rf'(?P=react)\.createElement\((?P<item>{IDENT}),\{{"data-testid":"orchestrator-picker-default",.{{0,500}}?'
-        rf'(?P=rows)\.length>0&&(?P=react)\.createElement\((?P<sep>{IDENT}),null\)\),{IDENT}\.map\(.{{0,1800}}?'
+        rf'(?P=react)\.createElement\((?P<item>{IDENT}),\{{"data-testid":"orchestrator-picker-default",.{{0,1200}}?'
+        rf'(?P=rows)\.length>0&&(?P=react)\.createElement\((?P<sep>{IDENT}),null\)\),{IDENT}\.map\(.{{0,2800}}?'
         rf'return (?P=react)\.createElement\((?P<sub>{IDENT}),\s*\{{key:[^}}]+,title:[^}}]+\}},'
         rf'(?P=react)\.createElement\((?P<trig>{IDENT}),\s*\{{selected:[^,]+,"data-testid":"orchestrator-picker-row",'
-        rf'"data-model-base":[^,]+,.{{0,450}}?\),(?P=react)\.createElement\((?P<pop>{IDENT}),\s*'
-        rf'\{{side:"right",align:"start",collisionBoundary:(?P=bound),className:"min-w-40"\}})',
+        rf'"data-model-base":[^,]+,.{{0,1200}}?\),(?P=react)\.createElement\((?P<pop>{IDENT}),\s*'
+        rf'\{{side:"right",\s*align:"start",collisionBoundary:(?P=bound),className:"min-w-40"\}})',
         inject_roles,
         "Orchestrator dual-role picker menu",
         flags=re.S,
@@ -182,9 +187,9 @@ def patch_trigger_button(source):
         rf'(?<![\w$])orchestratorPlanners:(?P<plan>{IDENT}),'
         rf'orchestratorExecutors:(?P<exec>{IDENT}),orchestratorPlannerIndex:(?P<planIdx>{IDENT}),'
         rf'orchestratorDefaultPlanner:(?P<defPlan>{IDENT}),orchestratorPick:(?P<pick>{IDENT}),'
-        rf'contextWindow:(?P<mid>{IDENT}\}}={IDENT}\(\),[^;]{{0,200}}?)'
+        rf'contextWindow:(?P<mid>{IDENT}(?:,[^{{}};]{{0,250}})?\}}={IDENT}\(\),[^;]{{0,450}}?)'
         rf'\{{isServerDefault:(?P<isDef>{IDENT}),planner:(?P<curPlan>{IDENT})\}}'
-        rf'(?P<between>={IDENT}\((?P=plan),.{{0,1200}}?)'
+        rf'(?P<between>={IDENT}\((?P=plan),.{{0,2200}}?)'
         rf'\((?P<label>{IDENT})="Orchestrator",\s*(?P<pair>{IDENT})=\s*(?P=isDef)\?"Default \(Gemini Pro\)":'
         rf'\((?P=pair)=(?P=plan)\.find\({IDENT}=>{IDENT}\.value===(?P=curPlan)\)\?\?(?P=defPlan)\)\?'
         rf'(?P<fmt>{IDENT})\((?P=pair),(?P=planIdx)(?:,(?P<hide>{IDENT}))?\):""\)'
@@ -288,13 +293,13 @@ def patch_orchestrator_row(source):
     return replace_one(
         source,
         rf'let (?:{IDENT}={IDENT}\.keptRow,)?(?P<defPlanOpt>{IDENT})=(?P<plan>{IDENT})'
-        rf'\.find\({IDENT}=>{IDENT}\.value==={IDENT}\)\?\?(?P<defPlan>{IDENT});'
-        rf'(?P<planOpt>{IDENT})=(?P<isDef>{IDENT})\?void 0:(?P=plan)\.find\({IDENT}=>{IDENT}\.value===(?P<curPlan>{IDENT})\)\?\?(?P=defPlanOpt);'
+        rf'\.find\({IDENT}=>\s*{IDENT}\.value==={IDENT}\)\?\?(?P<defPlan>{IDENT});'
+        rf'(?P<planOpt>{IDENT})=(?P<isDef>{IDENT})\?void 0:(?P=plan)\.find\({IDENT}=>\s*{IDENT}\.value===(?P<curPlan>{IDENT})\)\?\?(?P=defPlanOpt);'
         rf'(?P<rowLabel>{IDENT})=(?P=isDef)\?"Default \(Gemini Pro\)":(?P=planOpt)\?'
         rf'(?P<fmt>{IDENT})\((?P=planOpt),(?P<planIdx>{IDENT})(?:,(?P<hide>{IDENT}))?\):"The Orchestrator\x27s own planner";'
         rf'(?P<onDef>{IDENT})=\(\)=>\{{\s*(?P<setOv>{IDENT})\({IDENT}\?"default":{UNSPECIFIED}\);(?P<selectModel>{IDENT})\((?P<kept>{IDENT})\)\}};'
-        rf'(?P<jsx>return {IDENT}\.createElement\({IDENT},\{{title:"Orchestrator"\}},.{{0,1200}}?'
-        rf'\{{"data-testid":"model-selector-orchestrator-model",.{{0,450}}?\)\),\s*'
+        rf'(?P<jsx>return {IDENT}\.createElement\({IDENT},\{{title:"Orchestrator"\}},.{{0,2200}}?'
+        rf'\{{"data-testid":"model-selector-orchestrator-model",.{{0,1200}}?\)\),\s*'
         rf'{IDENT}\.createElement\({IDENT},\{{side:"right",align:"start",className:")min-w-56(?P<slcOpen>"\}},'
         rf'\s*{IDENT}\.createElement\({IDENT},\{{rows:{IDENT},\s*index:(?P=planIdx),selected:(?P<active>{IDENT})\?\s*(?P=planOpt):void 0,'
         rf'defaultOption:(?P<coord>{IDENT})\?\{{selected:(?P=active)&&(?P=isDef),onPick:(?P=onDef)\}}:void 0,'
@@ -311,13 +316,23 @@ def patch_orchestrator_row(source):
 
 def patch_role_resolution(source):
     # A preference of zero is meaningful only after the first userConfig snapshot.
+    legacy_provider = r'case "orchestratorModel":return a\.rootProvider\.getState\(\)\.userConfig'
+    if re.search(legacy_provider, source):
+        source = replace_one(
+            source, legacy_provider,
+            r'case "agyLabRoleSettingsReady":return a.serverUserConfigReceived;\g<0>',
+            "Orchestrator settings provider",
+        )
+    else:
+        source = replace_one(
+            source,
+            rf'getPrefValue:(?P<key>{IDENT})=>\{{(?=var {IDENT}={IDENT}\.get\((?P=key)\);'
+            rf'if\({IDENT}\)return {IDENT}\.read\({IDENT}\);switch\((?P=key)\)\{{)',
+            r'\g<0>if(\g<key>==="agyLabRoleSettingsReady")return a.serverUserConfigReceived;',
+            "Orchestrator settings provider",
+        )
     source = replace_one(
-        source, r'case "orchestratorModel":return a\.rootProvider\.getState\(\)\.userConfig',
-        r'case "agyLabRoleSettingsReady":return a.serverUserConfigReceived;\g<0>',
-        "Orchestrator settings provider",
-    )
-    source = replace_one(
-        source, rf'q=(?P<pref>{IDENT})\("orchestratorExecutorModel",m\)\?\?(?P<unspecified>{UNSPECIFIED}),r=',
+        source, rf'q=(?P<pref>{IDENT})\({EXEC_KEY},m\)\?\?(?P<unspecified>{UNSPECIFIED}),r=',
         r'q=\g<pref>("orchestratorExecutorModel",m)??\g<unspecified>,'
         r'agyReady=\g<pref>("agyLabRoleSettingsReady",m),r=', "Orchestrator settings subscription",
     )
@@ -383,18 +398,20 @@ def patch_sends(source):
         source, rf'if\(!(?P<cfg>{IDENT})\)throw Error\("No base config available"\)',
         r'agyLabCheckedConfig(\g<cfg>);\g<0>', "composer send",
     )
-    source = replace_one(
-        source, rf'\(\)=>(?P<config>{IDENT})\|\|(?P<proto>{IDENT}\({IDENT}\.CascadeConfigSchema,'
-        rf'\{{plannerConfig:{IDENT}\({IDENT}\.CascadePlannerConfigSchema,\{{planModel:{IDENT}\.Model\.PLACEHOLDER_M7)',
-        lambda m: f'()=>agyLabCheckedConfig({m["config"]})||{m["proto"]}', "artifact feedback send",
-    )
+    artifact_fallback = (rf'\(\)=>(?P<config>{IDENT})\|\|(?P<proto>{IDENT}\({IDENT}\.CascadeConfigSchema,'
+                         rf'\{{plannerConfig:{IDENT}\({IDENT}\.CascadePlannerConfigSchema,\{{planModel:{IDENT}\.Model\.PLACEHOLDER_M7)')
+    if re.search(r'CascadePlannerConfigSchema,\{planModel:[\w$]+\.Model\.PLACEHOLDER_M7', source):
+        source = replace_one(
+            source, artifact_fallback,
+            lambda m: f'()=>agyLabCheckedConfig({m["config"]})||{m["proto"]}', "artifact feedback send",
+        )
     # 2.39+ computes the missing-workspace reason separately from the final disabled reason.
     config_prefix = (rf'(?<![\w$])(?P<config>{IDENT})={IDENT}\({IDENT},\s*\{{orchestratorModels:{IDENT},'
                      rf'fallbackConversationId:[^}}]+\}}\)')
     legacy_reason = (config_prefix + rf'[^;]{{0,850}}?,\s*{IDENT}='
                      rf'(?=(?:![^;]{{1,210}}?\?void 0:|{IDENT}\?)`The selected )')
-    modern_reason = (config_prefix + rf'.{{0,1600}}?,\s*{IDENT}='
-                     rf'(?={IDENT}\?{IDENT}:[^\n;]{{0,160}}"The models of this machine are still loading\.")')
+    modern_reason = (config_prefix + rf'.{{0,2000}}?,\s*{IDENT}='
+                     rf'(?={IDENT}\?(?:{IDENT}|"[^"]+"):\s*[^\n;]{{0,220}}"The models of this machine are still loading\.")')
     pattern = legacy_reason if re.search(legacy_reason, source) else modern_reason
     return replace_one(
         source, pattern, r'\g<0>\g<config>===null?agyLabRoleMessage:', "composer disabled reason", flags=re.S,
