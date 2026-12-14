@@ -228,6 +228,13 @@ function parseFrame({ data, format }) {
   throw new Error(format === 'JSON' ? 'The model provider returned invalid JSON' : 'The model provider returned invalid stream data');
 }
 
+function hasResponseProgress(type, event) {
+  if (typeof type !== 'string' || !type.startsWith('response.')) return false;
+  // Hidden reasoning and tool arguments count before they can be displayed.
+  return [event.delta, event.arguments, event.text, event.refusal, event.item?.type, event.part?.type]
+    .some(value => typeof value === 'string' && value.length > 0);
+}
+
 function emitPhase(type, event, onPhase) {
   if (!onPhase) return;
   if (type === 'response.output_item.added') {
@@ -299,10 +306,7 @@ async function readResponses(response, onChunk, options) {
       }
       const report = observeUsage(snapshot.usage);
       usage = report ?? usage;
-      // Hidden reasoning and tool arguments are progress. A repeated status alone is not.
-      if (report || event.delta || event.item || event.part || event.arguments || event.text || event.refusal) {
-        options.providerIdle?.progress();
-      }
+      if (report?.advanced || hasResponseProgress(type, event)) options.providerIdle?.progress();
       if (format === 'SSE') lastEvent = REPORTABLE_EVENTS.has(type) ? type : 'unknown';
       if (snapshot.error || event.error || type === 'response.failed' || type === 'error' ||
           (format === 'JSON' && snapshot.status === 'failed')) {

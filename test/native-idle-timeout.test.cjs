@@ -94,3 +94,37 @@ test('provider activity lets a single generation exceed fifteen minutes', async 
   assert.equal(call.cancelled, undefined);
   assert.match(blocks.join(''), /first.*second.*STOP/s);
 });
+
+for (const [label, settings, snapshot, empty] of [
+  ['Chat', chat, usage => ({ choices: [], usage }),
+    { choices: [{ delta: { tool_calls: [{ index: 0, function: {} }] } }] }],
+  ['Responses', subscription, usage => ({ type: 'response.in_progress', response: { usage } }),
+    { type: 'ping', delta: {}, part: {}, item: {} }],
+]) {
+  test(`${label} renews the wait for increasing usage but not repeated counts or empty events`, async t => {
+    const { response, send, post, result } = await start(t, settings);
+    await send(snapshot({ input_tokens: 1500, output_tokens: 0 }));
+    t.mock.timers.tick(14 * MINUTE);
+    await send(snapshot({ output_tokens: 12 }));
+    t.mock.timers.tick(14 * MINUTE);
+    await send(snapshot({ input_tokens: 1500, output_tokens: 12 }));
+    await send(snapshot({ output_tokens: 0 }));
+    await send(snapshot({ output_tokens: 12 }));
+    await send(snapshot({ output_tokens: 10 }));
+    await send(empty);
+    t.mock.timers.tick(MINUTE - 1);
+    await nextTurn();
+    assert.equal(response.writableEnded, false);
+    t.mock.timers.tick(1);
+    await nextTurn();
+    assert.equal(response.writableEnded, true);
+    const call = await result;
+    assert.equal(call.transportFailures[0].code, 'MODEL_STREAM_IDLE_TIMEOUT');
+    assert.equal(call.durationMs, 29 * MINUTE);
+    assert.equal(call.usage.promptTokenCount, 1500);
+    assert.equal(call.usage.outputTokenCount, 10, 'accounting keeps the corrected value');
+    assert.equal(call.usageReports, 1);
+    assert.equal(post.mock.callCount(), 1);
+    assert.equal(call.hostRetryHint, undefined);
+  });
+}

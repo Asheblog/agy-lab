@@ -4,6 +4,7 @@
 // Keep the provider's total output for accounting; Gemini reports candidates and thoughts separately.
 function usageTracker(onUsage) {
   const latest = {};
+  const peaks = {};
   return usage => {
     if (!usage) return;
     const fields = {
@@ -16,8 +17,14 @@ function usageTracker(onUsage) {
       cacheWriteTokens: usage.input_tokens_details?.cache_write_tokens,
     };
     let reported = false;
+    let advanced = false;
     for (const [key, value] of Object.entries(fields)) {
       if (!Number.isSafeInteger(value) || value < 0) continue;
+      // Keep corrections for accounting. Replaying an earlier count cannot extend the wait.
+      if (value > (peaks[key] ?? 0)) {
+        peaks[key] = value;
+        advanced = true;
+      }
       latest[key] = value;
       reported = true;
     }
@@ -28,7 +35,7 @@ function usageTracker(onUsage) {
     if (outputTokenCount !== undefined) {
       gemini.candidatesTokenCount = Math.max(0, outputTokenCount - (gemini.thoughtsTokenCount ?? 0));
     }
-    return { metadata: gemini, cacheWriteTokens, counts };
+    return { metadata: gemini, cacheWriteTokens, counts, advanced };
   };
 }
 

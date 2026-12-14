@@ -155,15 +155,14 @@ async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fa
     const choice = event.choices?.find((item) => item.index === 0 || item.index == null);
     const delta = choice?.delta || {};
     const reasoning = delta.reasoning_content ?? delta.reasoning;
-    if (usage || choice?.finish_reason || delta.tool_calls?.length || delta.content || delta.refusal || reasoning) {
-      providerIdle.progress();
-    }
+    const hasReasoning = typeof reasoning === 'string' && reasoning.length > 0;
+    const texts = [delta.content, delta.refusal].filter(text => typeof text === 'string' && text);
+    if (usage?.advanced || choice?.finish_reason || texts.length || hasReasoning) providerIdle.progress();
     if (choice) {
-      if (typeof reasoning === 'string' && reasoning) {
+      if (hasReasoning) {
         onPhase?.({ phase: 'thinking' });
         await emit(responseChunk([{ text: reasoning, thought: true }]));
       }
-      const texts = [delta.content, delta.refusal].filter(text => typeof text === 'string' && text);
       if (texts.length) onPhase?.({ phase: 'streaming' });
       for (const text of texts) {
         hasText ||= Boolean(text.trim());
@@ -178,6 +177,8 @@ async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fa
           throw new Error('The model returned a tool call without an index');
         }
         const call = calls.get(fragment.index) || { id: '', name: '', arguments: '' };
+        const fields = [fragment.id, fragment.function?.name, fragment.function?.arguments];
+        if (fields.some(value => typeof value === 'string' && value.length > 0)) providerIdle.progress();
         if (fragment.id) call.id += fragment.id;
         if (fragment.function?.name) call.name += fragment.function.name;
         if (fragment.function?.arguments) call.arguments += fragment.function.arguments;
