@@ -15,25 +15,28 @@ const MINUTE = 60_000;
 const chat = { model: 'fixture', baseUrl: 'https://model.example.test/v1' };
 const subscription = { model: 'gpt-6.3-astra', authType: 'siwc' };
 
-async function start(t, settings, geminiRest = false) {
+async function start(t, settings, geminiRest = false, paused = false) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] });
   t.mock.method(performance, 'now', () => Date.now());
   const connection = { id: '0f1e2d3c-4b5a-4968-8776-655443322110', apiKey: 'test-key', ...settings };
   const { id: model } = variantsFor(connection)[0];
   let source;
+  let cancelled = false;
   const post = mockUpstream(t, () => new Response(new ReadableStream({
     start(controller) { source = controller; },
+    cancel() { cancelled = true; },
   }), { headers: { 'content-type': 'text/event-stream' } }));
   const route = createNativeRoute({
     listConnections: () => [connection], getConnection: () => connection, signatures: new SignatureStore(), generate,
   });
-  const response = new PassThrough();
+  const response = new PassThrough(paused ? { highWaterMark: 1 } : {});
   response.writeHead = status => {
     assert.equal(status, 200);
     response.headersSent = true;
   };
   const blocks = [];
   response.on('data', bytes => blocks.push(bytes.toString()));
+  if (paused) response.pause();
   const request = { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] };
   const result = route.handle({ model, request }, response, { geminiRest });
   await nextTurn();
@@ -43,8 +46,68 @@ async function start(t, settings, geminiRest = false) {
     source.enqueue(Buffer.from('data: ' + data + '\n\n'));
     await nextTurn();
   }
-  return { blocks, post, response, result, send };
+  return { blocks, post, response, result, send, get cancelled() { return cancelled; } };
 }
+
+for (const heartbeat of [false, true]) {
+  test(`a blocked host ${heartbeat ? 'heartbeat' : 'chunk'} cancels the provider after fifteen minutes without replay`, async t => {
+    const run = await start(t, chat, heartbeat, true);
+    if (heartbeat) t.mock.timers.tick(MINUTE);
+    await run.send({ choices: [{ delta: { content: 'partial' } }] });
+    assert.equal(run.response.writableNeedDrain, true);
+    assert.equal(run.response.listenerCount('drain'), 1);
+    if (heartbeat) assert.equal(run.response.writableLength, 4, 'no payload queued after a blocked heartbeat');
+    t.mock.timers.tick(15 * MINUTE - 1);
+    await nextTurn();
+    assert.equal(run.response.destroyed, false);
+    t.mock.timers.tick(1);
+    await nextTurn();
+    const call = await run.result;
+    assert.equal(run.response.destroyed, true);
+    assert.equal(run.response.listenerCount('drain'), 0);
+    assert.equal(run.cancelled, true);
+    assert.equal(run.post.mock.callCount(), 1);
+    assert.equal(call.failed, true);
+    assert.equal(call.cancelled, undefined);
+    assert.equal(call.hostRetryHint, undefined);
+    assert.deepEqual(call.transportFailures, [
+      { attempt: 1, stage: 'host_write', code: 'HOST_WRITE_TIMEOUT', elapsedMs: 15 * MINUTE },
+    ]);
+  });
+}
+
+test('a host that resumes reading receives the pending payload once and clears its write deadline', async t => {
+  const run = await start(t, chat, false, true);
+  t.mock.timers.tick(MINUTE);
+  t.mock.timers.tick(2 * MINUTE);
+  await run.send({ choices: [{ delta: { content: 'partial' } }] });
+  t.mock.timers.tick(12 * MINUTE);
+  run.response.resume();
+  await nextTurn();
+  assert.equal(run.response.listenerCount('drain'), 0);
+  t.mock.timers.tick(MINUTE);
+  await run.send({ choices: [{ delta: { content: 'last' }, finish_reason: 'stop' }] });
+  await run.send('[DONE]');
+  const call = await run.result;
+  assert.equal(call.failed, undefined);
+  assert.equal(run.post.mock.callCount(), 1);
+  assert.equal(run.blocks.filter(block => block.includes('partial')).length, 1);
+  assert.match(run.blocks.join(''), /partial.*last.*STOP/s);
+});
+
+test('closing a blocked host immediately releases the drain wait and remains a cancellation', async t => {
+  const run = await start(t, chat, false, true);
+  await run.send({ choices: [{ delta: { content: 'partial' } }] });
+  run.response.destroy();
+  await nextTurn();
+  const call = await run.result;
+  assert.equal(run.cancelled, true);
+  assert.equal(run.response.listenerCount('drain'), 0);
+  t.mock.timers.tick(16 * MINUTE);
+  assert.equal(call.cancelled, true);
+  assert.equal(call.failed, undefined);
+  assert.equal(call.transportFailures, undefined);
+});
 
 for (const [label, settings, geminiRest] of [
   ['Chat before first event', chat, false],

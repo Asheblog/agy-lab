@@ -171,11 +171,50 @@ test('headers, comments and empty provider heartbeats cannot extend the first mo
   t.mock.timers.tick(5 * MINUTE);
   source.enqueue(Buffer.from(': keep-alive\n\ndata: \n\nevent: ping\ndata: {}\n\ndata: {"type":"ping"}\n\n'));
   source.enqueue(Buffer.from('data: {"type":"response.in_progress","response":{"status":"in_progress"}}\n\n'));
+  source.enqueue(Buffer.from('data: {"type":"response.ping","text":"keepalive"}\n\ndata: {"type":"response.in_progress","item":{"type":"ping"}}\n\n'));
   await nextTurn();
   t.mock.timers.tick(MINUTE - 1);
   await nextTurn();
   assert.equal(settled, false);
   t.mock.timers.tick(1);
+  await nextTurn();
+  assert.equal(settled, true);
+  await result;
+  assert.equal(post.mock.callCount(), 1);
+});
+
+test('replayed milestones and numbered reasoning deltas cannot keep a stalled response alive', async t => {
+  mockClock(t);
+  let source;
+  const post = mockUpstream(t, () => new Response(new ReadableStream({
+    start(controller) { source = controller; },
+  }), { headers: sseHeaders }));
+  const task = generate({
+    connection: { authType: 'siwc', model: 'gpt-6.3-astra' }, request: { contents: [] },
+    signal: new AbortController().signal, onChunk() { assert.fail('No visible text should be emitted'); },
+  });
+  let settled = false;
+  const result = assert.rejects(task.finally(() => { settled = true; }), { code: 'MODEL_STREAM_IDLE_TIMEOUT' });
+  await nextTurn();
+  const events = [
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs1' } },
+    { type: 'response.reasoning_text.delta', sequence_number: 5, delta: 'private' },
+    { type: 'response.output_text.done', item_id: 'msg1', content_index: 0, text: 'pending' },
+  ];
+  for (const event of events) {
+    t.mock.timers.tick(14 * MINUTE);
+    source.enqueue(Buffer.from('data: ' + JSON.stringify(event) + '\n\n'));
+    await nextTurn();
+  }
+  t.mock.timers.tick(14 * MINUTE);
+  for (const event of events) source.enqueue(Buffer.from('data: ' + JSON.stringify(event) + '\n\n'));
+  await nextTurn();
+  t.mock.timers.tick(MINUTE - 1);
+  await nextTurn();
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  await nextTurn();
+  assert.equal(settled, true);
   await result;
   assert.equal(post.mock.callCount(), 1);
 });
@@ -194,7 +233,10 @@ test('hidden reasoning and function argument deltas renew the provider deadline'
   });
   await nextTurn();
   for (const event of [
-    { type: 'response.reasoning_text.delta', delta: 'private' },
+    { type: 'response.reasoning_text.delta', sequence_number: 2, delta: 'private' },
+    { type: 'response.reasoning_text.delta', sequence_number: 3, delta: 'private' },
+    { type: 'response.output_text.delta', delta: '\n' },
+    { type: 'response.output_text.delta', delta: '\n' },
     { type: 'response.function_call_arguments.delta', delta: '{}' },
     { type: 'response.completed', response: { status: 'completed', output: [
       { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] },

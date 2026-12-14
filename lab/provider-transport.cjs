@@ -120,7 +120,7 @@ async function awaitHeaders(send, url, init, timeoutMs = MODEL_IDLE_MS) {
 
 async function postStream(url, init, {
   fetch: send = proxyFetch, delay = RETRY_DELAY_MS, avoidReplay = false,
-  retryBudget, postSendRetriesLimit, onPost, onTransportFailure, headersTimeoutMs,
+  retryBudget, postSendRetriesLimit, onPost, onTransportFailure, headersTimeoutMs, canRetryStream,
 } = {}) {
   const bounded = avoidReplay || Boolean(retryBudget);
   const budget = retryBudget ?? { postSend: 0 };
@@ -140,7 +140,10 @@ async function postStream(url, init, {
         throw error;
       }
       const beforeSending = Boolean(error?.cause && failedBeforeSending(error.cause));
-      const retry = retryFor({ error, beforeSending, avoidReplay, bounded, budget, limit, attempt, connectRetries });
+      // A host blocked even on an empty heartbeat cannot safely receive a
+      // replay. Preserve retries for failures known to precede any upload.
+      const retry = !beforeSending && canRetryStream?.() === false ? undefined
+        : retryFor({ error, beforeSending, avoidReplay, bounded, budget, limit, attempt, connectRetries });
       reportTransportFailure(onTransportFailure, {
         stage: beforeSending ? 'connect' : 'awaiting_headers', started, error, retry,
       });
@@ -156,5 +159,5 @@ async function postStream(url, init, {
 
 module.exports = {
   postStream, reportTransportFailure, isTransientStreamError, STREAM_RETRIES, EMPTY_OUTPUT_RETRIES, RETRY_DELAY_MS,
-  createIdleDeadline, MODEL_IDLE_MINUTES,
+  createIdleDeadline, MODEL_IDLE_MINUTES, MODEL_IDLE_MS,
 };

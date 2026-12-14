@@ -424,7 +424,7 @@ async function requestProviderStream(url, init, {
   for (;;) {
     let providerIdle;
     const response = await postStream(url, init, {
-      ...transport, delay: streamRetryDelay, onTransportFailure, retryBudget, postSendRetriesLimit: streamRetries,
+      ...transport, delay: streamRetryDelay, onTransportFailure, canRetryStream, retryBudget, postSendRetriesLimit: streamRetries,
       onPost() {
         providerIdle = createIdleDeadline();
         onPost?.();

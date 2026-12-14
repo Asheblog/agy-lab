@@ -7,6 +7,8 @@ const { createNativeRoute } = require('../lab/native-route.cjs');
 const { variantsFor } = require('../lab/native-models.cjs');
 const { SignatureStore } = require('../lab/native-signatures.cjs');
 const { Inventory } = require('../lab/cloud-inventory.cjs');
+const { requestProviderStream } = require('../lab/provider-wire.cjs');
+const { setImmediate: nextTurn } = require('node:timers/promises');
 
 const MINUTE = 60_000;
 const connection = { id: '0f1e2d3c-4b5a-4968-8776-655443322110', model: 'gpt-6.3-astra', authType: 'siwc' };
@@ -110,3 +112,35 @@ test('a blocked or cancelled host stops keepalives and records the cancellation 
   assert.ok(Number.isInteger(call.durationMs));
   inventory.close();
 });
+
+for (const blocked of [true, false]) {
+  test(`a ${blocked ? 'blocked' : 'delivered'} heartbeat gates a billable replay before headers`, async t => {
+    const { options, response, provider, result } = await pendingGeneration(t);
+    if (blocked) response.write = () => false;
+    t.mock.timers.tick(MINUTE);
+    let posts = 0;
+    const reset = new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'),
+      { code: 'ECONNRESET', syscall: 'read' }) });
+    const task = requestProviderStream('https://fixture.invalid', { signal: options.signal }, {
+      canRetryStream: options.canRetryStream, streamRetryDelay: 0,
+      fetch: async () => {
+        if (++posts === 1) throw reset;
+        return new Response('ok');
+      },
+    }, upstream => upstream.text());
+    if (blocked) {
+      await assert.rejects(task, /ECONNRESET/);
+      assert.equal(posts, 1);
+      response.emit('drain');
+      await nextTurn();
+      assert.equal(options.canRetryStream(), true);
+    } else {
+      await nextTurn();
+      t.mock.timers.tick(1);
+      assert.equal(await task, 'ok');
+      assert.equal(posts, 2);
+    }
+    provider.resolve();
+    await result;
+  });
+}

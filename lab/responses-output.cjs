@@ -228,11 +228,54 @@ function parseFrame({ data, format }) {
   throw new Error(format === 'JSON' ? 'The model provider returned invalid JSON' : 'The model provider returned invalid stream data');
 }
 
-function hasResponseProgress(type, event) {
-  if (typeof type !== 'string' || !type.startsWith('response.')) return false;
-  // Hidden reasoning and tool arguments count before they can be displayed.
-  return [event.delta, event.arguments, event.text, event.refusal, event.item?.type, event.part?.type]
-    .some(value => typeof value === 'string' && value.length > 0);
+function isOutputMilestone(type, event) {
+  switch (type) {
+    case 'response.output_item.added':
+    case 'response.output_item.done':
+      return ['reasoning', 'message', 'function_call'].includes(event.item?.type);
+    case 'response.content_part.added':
+    case 'response.content_part.done':
+      return MESSAGE_TEXT_FIELDS.has(event.part?.type);
+    case 'response.reasoning_summary_part.added':
+    case 'response.reasoning_summary_part.done':
+      return event.part?.type === 'summary_text';
+    case 'response.output_text.done':
+    case 'response.reasoning_summary_text.done':
+    case 'response.reasoning_text.done':
+      return typeof event.text === 'string' && event.text.length > 0;
+    case 'response.refusal.done':
+      return typeof event.refusal === 'string' && event.refusal.length > 0;
+    case 'response.function_call_arguments.done':
+      return typeof event.arguments === 'string' && event.arguments.length > 0;
+    default:
+      return false;
+  }
+}
+
+function responseProgressTracker() {
+  const milestones = new Set();
+  let lastDelta = -1;
+  return (type, event) => {
+    if (DELTA_TYPES.has(type) || type === 'response.function_call_arguments.delta') {
+      if (typeof event.delta !== 'string' || !event.delta.length) return false;
+      // Equal strings (including whitespace) can be distinct tokens. Only a
+      // provider sequence number can identify a replayed delta.
+      if (!Number.isSafeInteger(event.sequence_number)) return true;
+      if (event.sequence_number <= lastDelta) return false;
+      lastDelta = event.sequence_number;
+      return true;
+    }
+    if (!isOutputMilestone(type, event)) return false;
+    const itemId = event.item_id ?? event.item?.id;
+    const item = Number.isSafeInteger(event.output_index) ? event.output_index : itemId;
+    const part = event.content_index ?? event.summary_index;
+    if (item != null && typeof item !== 'string' && !Number.isSafeInteger(item)) return false;
+    if (part != null && !Number.isSafeInteger(part)) return false;
+    const key = JSON.stringify([type, item, part]);
+    if (milestones.has(key)) return false;
+    milestones.add(key);
+    return true;
+  };
 }
 
 function emitPhase(type, event, onPhase) {
@@ -281,6 +324,7 @@ async function readResponses(response, onChunk, options) {
   const done = new Map();
   const outputDiagnostics = responseOutputDiagnostics();
   const observeUsage = usageTracker(options.onUsage);
+  const hasResponseProgress = responseProgressTracker();
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
   let format;
@@ -306,7 +350,7 @@ async function readResponses(response, onChunk, options) {
       }
       const report = observeUsage(snapshot.usage);
       usage = report ?? usage;
-      if (report?.advanced || hasResponseProgress(type, event)) options.providerIdle?.progress();
+      if (hasResponseProgress(type, event) || report?.advanced) options.providerIdle?.progress();
       if (format === 'SSE') lastEvent = REPORTABLE_EVENTS.has(type) ? type : 'unknown';
       if (snapshot.error || event.error || type === 'response.failed' || type === 'error' ||
           (format === 'JSON' && snapshot.status === 'failed')) {

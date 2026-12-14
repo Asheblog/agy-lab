@@ -57,6 +57,9 @@ async function generateWithOfferedTools(generate, options, offered, stream, resu
   const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
   let request = options.request;
   for (;;) {
+    // A screened-out tool call can finish without forwarding any payload.
+    // Don't start a billable correction behind a blocked heartbeat.
+    if (stream.draining) await stream.draining;
     options.signal.throwIfAborted();
     let reply = screenReply(offered);
     let usage, cacheWriteTokens;
@@ -238,7 +241,7 @@ function createNativeRoute({
     const startedAt = performance.now();
     const conversationId = activity && extractConversationId(envelope);
     const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: declaredToolNames(original) });
-    const stream = createNativeStream(response, { geminiRest, signatureContext, signal: controller.signal });
+    const stream = createNativeStream(response, { geminiRest, signatureContext, controller });
     let responseHeaders;
     let limitHit = false;
     try {
@@ -247,12 +250,19 @@ function createNativeRoute({
         signal: controller.signal, cache, onPhase: liveActivity?.update,
         onResponseHeaders: headers => { responseHeaders = headers; },
       }, offered, stream, result);
+      if (stream.draining) await stream.draining;
+      controller.signal.throwIfAborted();
       response.end();
       if (hostStreamRetries.size) hostStreamRetries.delete(retryFingerprint());
     } catch (error) {
       if (LIMIT_EXCEEDED_CODES.has(error?.code)) limitHit = true;
+      if (stream.draining) await stream.draining;
       if (controller.signal.aborted) {
-        result.cancelled = true;
+        const { code, elapsedMs } = controller.signal.reason;
+        if (code === 'HOST_WRITE_TIMEOUT' || code === 'HOST_WRITE_ERROR') {
+          result.failed = true;
+          (result.transportFailures ??= []).push({ attempt: result.postAttempts, stage: 'host_write', code, elapsedMs });
+        } else result.cancelled = true;
         return result;
       }
       result.failed = true;
