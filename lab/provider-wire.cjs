@@ -4,7 +4,8 @@ const { randomUUID } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: sleep } = require('node:timers/promises');
 const {
-  postStream, reportTransportFailure, isTransientStreamError, STREAM_RETRIES, EMPTY_OUTPUT_RETRIES, RETRY_DELAY_MS,
+  postStream, createIdleDeadline, reportTransportFailure, isTransientStreamError,
+  STREAM_RETRIES, EMPTY_OUTPUT_RETRIES, RETRY_DELAY_MS,
 } = require('./provider-transport.cjs');
 const { withProviderDetails } = require('./model-provider-error.cjs');
 const { sseData, responseFrames } = require('./provider-stream.cjs');
@@ -404,7 +405,7 @@ async function httpError(response, apiKey, formatError, signal) {
 }
 
 async function requestProviderStream(url, init, {
-  apiKey, formatError, onTransportFailure, onResponseHeaders, onChunk, canRetryStream,
+  apiKey, formatError, onTransportFailure, onResponseHeaders, onChunk, canRetryStream, onPost,
   streamRetries = STREAM_RETRIES, emptyOutputRetries = EMPTY_OUTPUT_RETRIES, streamRetryDelay = RETRY_DELAY_MS, ...transport
 }, consume) {
   // Losing the headers and losing the response body can both follow a billable generation.
@@ -421,8 +422,13 @@ async function requestProviderStream(url, init, {
     }
   }
   for (;;) {
+    let providerIdle;
     const response = await postStream(url, init, {
       ...transport, delay: streamRetryDelay, onTransportFailure, retryBudget, postSendRetriesLimit: streamRetries,
+      onPost() {
+        providerIdle = createIdleDeadline();
+        onPost?.();
+      },
     });
     onResponseHeaders?.(response.headers, response.status);
     const started = performance.now();
@@ -436,7 +442,7 @@ async function requestProviderStream(url, init, {
       if (!response.body) {
         throw Object.assign(new Error('The model provider returned an empty response · format=empty · end=EOF'), { transientStream: true });
       }
-      return await consume(response, emitChunk);
+      return await consume(response, emitChunk, providerIdle);
     } catch (error) {
       init.signal?.throwIfAborted();
       const emptyOutput = error?.downstreamFailure !== true && error?.code === 'MODEL_OUTPUT_EMPTY';

@@ -9,7 +9,8 @@ const CONNECT_RETRIES = 5;
 const STREAM_RETRIES = 2;
 const EMPTY_OUTPUT_RETRIES = 1;
 const RETRY_DELAY_MS = 1000;
-const HEADERS_TIMEOUT_MS = 5 * 60 * 1000;
+const MODEL_IDLE_MINUTES = 15;
+const MODEL_IDLE_MS = MODEL_IDLE_MINUTES * 60_000;
 const TRANSIENT_STREAM_CODES = new Set([
   'ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE',
   'UND_ERR_SOCKET', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
@@ -84,20 +85,27 @@ function transportError(error, { avoidReplay, beforeSending, postSend, attempt }
   return new Error(`${message}，已自动重试 ${attempt - 1} 次`, { cause: error });
 }
 
-async function awaitHeaders(send, url, init, timeoutMs) {
-  // Native generations already have a lifecycle. A quiet provider can still be reasoning.
-  if (timeoutMs == null && init.signal) {
-    const response = await send(url, init);
-    init.signal.throwIfAborted();
-    return response;
-  }
+// Start at each POST, not at HTTP 200. Changing the system clock must not
+// shorten a quiet generation or let a stalled one run indefinitely.
+function createIdleDeadline(timeoutMs = MODEL_IDLE_MS) {
+  let since = performance.now();
+  return {
+    progress() { since = performance.now(); },
+    remaining(limit = timeoutMs) { return Math.ceil(limit - (performance.now() - since)); },
+  };
+}
+
+async function awaitHeaders(send, url, init, timeoutMs = MODEL_IDLE_MS) {
   const deadline = new AbortController();
   const signal = init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
   const timer = setTimeout(() => {
-    deadline.abort(Object.assign(new Error('The model provider did not send response headers in time'), {
+    const message = timeoutMs === MODEL_IDLE_MS
+      ? `等待模型服务响应超时，${MODEL_IDLE_MINUTES} 分钟内未收到响应头。`
+      : '等待模型服务响应头超时。';
+    deadline.abort(Object.assign(new Error(message), {
       code: 'MODEL_HEADERS_TIMEOUT',
     }));
-  }, timeoutMs ?? HEADERS_TIMEOUT_MS);
+  }, timeoutMs);
   try {
     const response = await send(url, { ...init, signal });
     signal.throwIfAborted();
@@ -148,4 +156,5 @@ async function postStream(url, init, {
 
 module.exports = {
   postStream, reportTransportFailure, isTransientStreamError, STREAM_RETRIES, EMPTY_OUTPUT_RETRIES, RETRY_DELAY_MS,
+  createIdleDeadline, MODEL_IDLE_MINUTES,
 };

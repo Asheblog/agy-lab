@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { performance } = require('node:perf_hooks');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { MAX_BODY } = require('../lab/http-body.cjs');
 const { generate } = require('../lab/provider.cjs');
@@ -10,6 +11,12 @@ const { requestProviderStream } = require('../lab/provider-wire.cjs');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 
 const sseHeaders = { 'content-type': 'text/event-stream' };
+const MINUTE = 60_000;
+
+function mockClock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  t.mock.method(performance, 'now', () => Date.now());
+}
 
 function chunkedResponse(chunks) {
   const stream = new ReadableStream({
@@ -45,8 +52,8 @@ test('SSE caps one unterminated event and cancels the source', async () => {
   assert.equal(cancelled, true);
 });
 
-test('SSE has an idle deadline, with a fresh allowance for each read', async context => {
-  context.mock.timers.enable({ apis: ['setTimeout'] });
+test('SSE has an idle deadline, with a fresh allowance for each event', async context => {
+  mockClock(context);
   let controller;
   let cancelled = false;
   const stream = new ReadableStream({
@@ -68,24 +75,24 @@ test('SSE has an idle deadline, with a fresh allowance for each read', async con
   assert.equal(cancelled, true);
 });
 
-test('a native turn can wait for long reasoning before headers and between events without replay', async context => {
-  context.mock.timers.enable({ apis: ['setTimeout'] });
+test('a native turn can wait fourteen minutes before headers and between events without replay', async context => {
+  mockClock(context);
   const { signal } = new AbortController();
   const provider = Promise.withResolvers();
   const headers = Promise.withResolvers();
   let sends = 0;
   let source;
   const result = requestProviderStream('https://example.invalid/', { signal }, {
-    fetch: (_url, init) => { sends++; assert.equal(init.signal, signal); return provider.promise; },
+    fetch: (_url, init) => { sends++; assert.equal(init.signal.aborted, false); return provider.promise; },
     onResponseHeaders: headers.resolve,
   }, async response => Array.fromAsync(responseFrames(response, { signal })));
-  context.mock.timers.tick(20 * 60_000);
+  context.mock.timers.tick(14 * MINUTE);
   provider.resolve(new Response(new ReadableStream({
     start(controller) { source = controller; source.enqueue(Buffer.from('data: thinking\n\n')); },
   }), { headers: sseHeaders }));
   await headers.promise;
   await nextTurn();
-  context.mock.timers.tick(20 * 60_000);
+  context.mock.timers.tick(14 * MINUTE);
   source.enqueue(Buffer.from('data: complete\n\n'));
   source.close();
   assert.deepEqual((await result).map(frame => frame.data), ['thinking', 'complete']);
@@ -124,19 +131,83 @@ test('a stalled 429 body is cancelled and the response status and request ID are
   assert.equal(sends, 1);
 });
 
-test('an upstream response header timeout aborts the fetch without replaying it', async context => {
-  context.mock.timers.enable({ apis: ['setTimeout'] });
+test('a fifteen-minute header timeout aborts only the upstream attempt without replay', async context => {
+  mockClock(context);
+  const host = new AbortController();
+  let upstream;
   let sends = 0;
-  const result = assert.rejects(requestProviderStream('https://example.invalid/', { method: 'POST' }, {
-    headersTimeoutMs: 10,
+  const result = assert.rejects(requestProviderStream('https://example.invalid/', { method: 'POST', signal: host.signal }, {
     fetch: (_url, { signal }) => {
       sends++;
+      upstream = signal;
       return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     },
   }, () => assert.fail('A stalled request has no response to consume')), { code: 'MODEL_HEADERS_TIMEOUT' });
-  context.mock.timers.tick(10);
+  context.mock.timers.tick(15 * MINUTE - 1);
+  assert.equal(upstream.aborted, false);
+  context.mock.timers.tick(1);
   await result;
+  assert.equal(upstream.aborted, true);
+  assert.equal(host.signal.aborted, false);
   assert.equal(sends, 1);
+});
+
+test('headers, comments and empty provider heartbeats cannot extend the first model event deadline', async t => {
+  mockClock(t);
+  let source;
+  const headers = Promise.withResolvers();
+  const post = mockUpstream(t, () => headers.promise);
+  const task = generate({
+    connection: { baseUrl: 'https://model.example/v1', model: 'fixture', wireApi: 'responses' },
+    request: { contents: [] }, signal: new AbortController().signal,
+    onChunk() { assert.fail('no model events expected'); },
+  });
+  let settled = false;
+  const result = assert.rejects(task.finally(() => { settled = true; }), { code: 'MODEL_STREAM_IDLE_TIMEOUT' });
+  await nextTurn();
+  t.mock.timers.tick(9 * MINUTE);
+  headers.resolve(new Response(new ReadableStream({ start(controller) { source = controller; } }), { headers: sseHeaders }));
+  await nextTurn();
+  t.mock.timers.tick(5 * MINUTE);
+  source.enqueue(Buffer.from(': keep-alive\n\ndata: \n\nevent: ping\ndata: {}\n\ndata: {"type":"ping"}\n\n'));
+  source.enqueue(Buffer.from('data: {"type":"response.in_progress","response":{"status":"in_progress"}}\n\n'));
+  await nextTurn();
+  t.mock.timers.tick(MINUTE - 1);
+  await nextTurn();
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  await result;
+  assert.equal(post.mock.callCount(), 1);
+});
+
+test('hidden reasoning and function argument deltas renew the provider deadline', async t => {
+  mockClock(t);
+  let source;
+  const post = mockUpstream(t, () => new Response(new ReadableStream({
+    start(controller) { source = controller; },
+  }), { headers: sseHeaders }));
+  const chunks = [];
+  const task = generate({
+    connection: { authType: 'siwc', model: 'gpt-6.3-astra' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'fixture' }] }] },
+    signal: new AbortController().signal, onChunk: chunk => chunks.push(chunk),
+  });
+  await nextTurn();
+  for (const event of [
+    { type: 'response.reasoning_text.delta', delta: 'private' },
+    { type: 'response.function_call_arguments.delta', delta: '{}' },
+    { type: 'response.completed', response: { status: 'completed', output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] },
+    ] } },
+  ]) {
+    t.mock.timers.tick(14 * MINUTE);
+    source.enqueue(Buffer.from('data: ' + JSON.stringify(event) + '\n\n'));
+    await nextTurn();
+  }
+  await task;
+  assert.equal(post.mock.callCount(), 1);
+  assert.match(JSON.stringify(chunks), /done/);
+  assert.doesNotMatch(JSON.stringify(chunks), /private/);
 });
 
 for (const tail of ['reset', 'stalled trailer', 'service error', 'service error before reset', 'cancel']) {

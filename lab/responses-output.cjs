@@ -266,7 +266,7 @@ async function readResponses(response, onChunk, options) {
   const { openai, formatError, apiKey, signal, fallbackModel, subscription } = options;
   const tools = subscription ? subscriptionToolRecovery(options.callableTools) : undefined;
   const frameOptions = {
-    signal,
+    signal, providerIdle: options.providerIdle,
     recoverTerminalFrame: subscription ? (frame, error) => canRecoverTerminal(frame, error, options.callableTools) : undefined,
   };
   const streamed = new Set();
@@ -297,7 +297,12 @@ async function readResponses(response, onChunk, options) {
       if (format === 'JSON' || event.response || type === 'response.completed' || type === 'response.incomplete') {
         meta.observe(snapshot);
       }
-      usage = observeUsage(snapshot.usage) ?? usage;
+      const report = observeUsage(snapshot.usage);
+      usage = report ?? usage;
+      // Hidden reasoning and tool arguments are progress. A repeated status alone is not.
+      if (report || event.delta || event.item || event.part || event.arguments || event.text || event.refusal) {
+        options.providerIdle?.progress();
+      }
       if (format === 'SSE') lastEvent = REPORTABLE_EVENTS.has(type) ? type : 'unknown';
       if (snapshot.error || event.error || type === 'response.failed' || type === 'error' ||
           (format === 'JSON' && snapshot.status === 'failed')) {

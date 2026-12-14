@@ -1,9 +1,9 @@
 'use strict';
 
 const { MAX_BODY } = require('./http-body.cjs');
+const { createIdleDeadline, MODEL_IDLE_MINUTES } = require('./provider-transport.cjs');
 
 const SSE_FIELDS = ['data', 'event', 'id', 'retry'];
-const STREAM_IDLE_TIMEOUT_MS = 8 * 60 * 1000;
 
 function responseFormat(start, done, declaresSse) {
   if (!start) return undefined;
@@ -21,7 +21,7 @@ function sseFrame(block) {
     if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
     else if (line.startsWith('event:')) event = line.slice(6).replace(/^ /, '');
   }
-  if (!data.length) return undefined;
+  if (!data.some(line => line.trim())) return undefined;
   const frame = { format: 'SSE', data: data.join('\n') };
   if (event) frame.event = event;
   return frame;
@@ -93,17 +93,20 @@ function terminalAtDisconnect(framer, validator, recoverTerminalFrame, error) {
   if (frame && recoverTerminalFrame(frame, error)) return { ...frame, recoveredTerminal: true };
 }
 
-async function readWithIdleTimeout(reader, timeoutMs, signal) {
+async function readWithIdleTimeout(reader, timeoutMs, signal, trailer) {
   signal?.throwIfAborted();
+  const timeoutError = () => Object.assign(new Error(trailer
+    ? '等待模型用量信息超时。'
+    : `模型服务已连续 ${MODEL_IDLE_MINUTES} 分钟未返回有效数据，已停止等待。`), {
+    code: 'MODEL_STREAM_IDLE_TIMEOUT',
+  });
+  if (timeoutMs <= 0) throw timeoutError();
   let timer;
   let abort;
   const deadline = new Promise((_, reject) => {
     abort = () => reject(signal.reason);
     signal?.addEventListener('abort', abort, { once: true });
-    if (timeoutMs == null && signal) return;
-    timer = setTimeout(() => reject(Object.assign(new Error('The model response stopped delivering data'), {
-      code: 'MODEL_STREAM_IDLE_TIMEOUT',
-    })), timeoutMs ?? STREAM_IDLE_TIMEOUT_MS);
+    timer = setTimeout(() => reject(timeoutError()), timeoutMs);
   });
   try {
     return await Promise.race([reader.read(), deadline]);
@@ -114,8 +117,9 @@ async function readWithIdleTimeout(reader, timeoutMs, signal) {
 }
 
 async function* readFrames(body, {
-  format, declaresSse, signal, recoverTerminalFrame, acceptReadFailure, idleTimeoutMs, awaitingTrailer,
+  format, declaresSse, signal, recoverTerminalFrame, acceptReadFailure, idleTimeoutMs, awaitingTrailer, providerIdle,
 } = {}) {
+  const idle = providerIdle ?? createIdleDeadline(idleTimeoutMs);
   const reader = body.getReader();
   const decoder = new TextDecoder();
   // Preserve normal decoding and require valid UTF-8 for an unterminated frame recovered on error.
@@ -130,7 +134,8 @@ async function* readFrames(body, {
       let read;
       try {
         // Only optional usage metadata may still be missing after a confirmed Chat finish.
-        read = await readWithIdleTimeout(reader, awaitingTrailer?.() ? 10_000 : idleTimeoutMs, signal);
+        const trailer = awaitingTrailer?.();
+        read = await readWithIdleTimeout(reader, idle.remaining(trailer ? 10_000 : undefined), signal, trailer);
       } catch (error) {
         signal?.throwIfAborted();
         const terminal = framer && terminalAtDisconnect(framer, validator, recoverTerminalFrame, error);
@@ -159,14 +164,19 @@ async function* readFrames(body, {
         }
       }
       if (framer) {
-        yield* framer.push(chunk);
+        for (const frame of framer.push(chunk)) {
+          // Protocol consumers distinguish actual generation events from JSON pings.
+          if (!providerIdle) idle.progress();
+          yield frame;
+        }
         // A full final event is useful even when the provider omits its blank line.
         if (done) {
           const frame = framer.take();
           if (frame) yield frame;
         }
-      } else if (done && format === 'JSON') {
-        yield { format, data: buffer };
+      } else if (format === 'JSON') {
+        if (chunk.trim()) idle.progress();
+        if (done) yield { format, data: buffer };
       } else if (done) {
         throw new Error('模型服务返回了空回复（format=empty · end=EOF）。');
       }

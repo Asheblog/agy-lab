@@ -104,7 +104,9 @@ async function generate(options) {
   return requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   }, { apiKey: connection.apiKey, onPost, onTransportFailure, onChunk, canRetryStream, streamRetries, streamRetryDelay },
-  (response, emitChunk) => readCompletions(response, emitChunk, onUsage, connection.apiKey, onPhase, connection.model, signal));
+  (response, emitChunk, providerIdle) => readCompletions(response, emitChunk, {
+    onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle,
+  }));
 }
 
 function completeTrailer({ data }) {
@@ -117,7 +119,7 @@ function completeTrailer({ data }) {
   }
 }
 
-async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel, signal) {
+async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fallbackModel, signal, providerIdle }) {
   const calls = new Map();
   const observeUsage = usageTracker(onUsage);
   const meta = responseMetadataTracker(fallbackModel);
@@ -132,7 +134,8 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
   const acceptReadFailure = error => finished && !emptyStop &&
     (isTransientStreamError(error) || error?.code === 'MODEL_STREAM_IDLE_TIMEOUT');
   const recoverTerminalFrame = (frame, error) => acceptReadFailure(error) && completeTrailer(frame);
-  for await (const data of sseData(response.body, { signal, acceptReadFailure, recoverTerminalFrame, awaitingTrailer })) {
+  const frameOptions = { signal, providerIdle, acceptReadFailure, recoverTerminalFrame, awaitingTrailer };
+  for await (const data of sseData(response.body, frameOptions)) {
     if (data === '[DONE]') {
       sawDone = true;
       break;
@@ -150,9 +153,12 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
       throw withProviderDetails(new Error('The model provider reported a stream error'), response, event, apiKey);
     }
     const choice = event.choices?.find((item) => item.index === 0 || item.index == null);
+    const delta = choice?.delta || {};
+    const reasoning = delta.reasoning_content ?? delta.reasoning;
+    if (usage || choice?.finish_reason || delta.tool_calls?.length || delta.content || delta.refusal || reasoning) {
+      providerIdle.progress();
+    }
     if (choice) {
-      const delta = choice.delta || {};
-      const reasoning = delta.reasoning_content ?? delta.reasoning;
       if (typeof reasoning === 'string' && reasoning) {
         onPhase?.({ phase: 'thinking' });
         await emit(responseChunk([{ text: reasoning, thought: true }]));
