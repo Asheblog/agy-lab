@@ -13,17 +13,47 @@ const hasUsageStore = directory => fs.existsSync(storeFile(directory));
 const digest = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const sessionKey = ({ hostId, conversationId, trajectoryId }) => digest([hostId, conversationId, trajectoryId]);
 
-// A refreshed generation can gain a request ID after the initial sample. Replace its
-// slot first, then deduplicate aliases and checkpoints by provider ID for display.
+function sameRequest(old, row) {
+  if (old.id === row.id) return true;
+  if (old.aliases?.includes(row.id) || row.aliases?.includes(old.id)) return true;
+  return old.timestampMs === row.timestampMs && (old.provisional || row.provisional);
+}
+
+// Match an older checkpoint to a later generation (or vice versa), even
+// across reconnects. Keep generation-to-generation dedup on primary IDs:
+// providers may reuse a response ID for two distinct native requests.
 function distinct(rows) {
   const result = new Map();
-  for (const { payload } of rows) {
+  const checkpoints = [];
+  const covered = new Map();
+  const ids = new Set();
+  for (const { payload, session, slot } of rows) {
     const row = JSON.parse(payload);
-    // Native forks can contain a copy of their parent's prior requests.
-    // Locally generated fallback IDs already include conversation and trajectory.
-    if (!result.has(row.id) || row.generatorIndex != null) result.set(row.id, row);
+    const aliases = row.aliases;
+    const indices = row.coveredSteps;
+    if (aliases) delete row.aliases;
+    if (indices) delete row.coveredSteps;
+    if (row.provisional) delete row.provisional;
+    // The same index can refer to a different step after a rollback.
+    const scope = slot.startsWith('h') ? session + ':' + slot.split(':', 1)[0] : session;
+    if (row.generatorIndex == null) {
+      checkpoints.push({ row, aliases, scope });
+      continue;
+    }
+    for (const alias of aliases ?? []) ids.add(alias);
+    if (!covered.has(scope)) covered.set(scope, new Set());
+    const steps = covered.get(scope);
+    for (const index of indices ?? [row.stepIndex]) steps.add(index);
+    result.set(row.id, row);
   }
-  return [...result.values()];
+  const known = id => result.has(id) || ids.has(id);
+  for (const { row, aliases, scope } of checkpoints) {
+    if (covered.get(scope)?.has(row.stepIndex)) continue;
+    if (known(row.id) || aliases?.some(known)) continue;
+    result.set(row.id, row);
+    for (const alias of aliases ?? []) ids.add(alias);
+  }
+  return [...result.values()].sort((a, b) => a.timestampMs - b.timestampMs);
 }
 
 function openUsageStore(directory, now = Date.now) {
@@ -51,14 +81,44 @@ function openUsageStore(directory, now = Date.now) {
   }
 }
 
+// The session meter follows the live trajectory. Consumed generations that
+// leave it still count towards the dashboard until normal retention expires.
+function archiveStatements(db) {
+  const archive = "UPDATE OR REPLACE samples SET slot='h'||?||':'||json_extract(payload,'$.id') WHERE session=?";
+  const archiveSlot = db.prepare(archive + ' AND slot=?');
+  const truncate = db.prepare(archive + ` AND (
+    (slot GLOB 'g*' AND CAST(substr(slot,2) AS INTEGER)>=?) OR
+    (slot GLOB 's*' AND CAST(substr(slot,2) AS INTEGER)>=?))`);
+  const prior = db.prepare('SELECT payload FROM samples WHERE session=? AND slot=?');
+  const populated = db.prepare('SELECT 1 FROM samples WHERE session=? LIMIT 1');
+  return {
+    hasSamples: key => Boolean(populated.get(key)),
+    truncate(key, previous, cursor) {
+      const { generatorOffset, stepOffset } = cursor;
+      if (previous && previous.generatorOffset <= generatorOffset && previous.stepOffset <= stepOffset) return false;
+      // A whole removed tail shares one coverage namespace. A checkpoint
+      // and its generation can have different individual timestamps.
+      const revision = digest([previous, generatorOffset, stepOffset]);
+      return truncate.run(revision, key, generatorOffset, stepOffset).changes > 0;
+    },
+    beforeWrite(key, slot, row) {
+      const existing = prior.get(key, slot);
+      if (!existing) return;
+      const old = JSON.parse(existing.payload);
+      if (!sameRequest(old, row)) archiveSlot.run(old.timestampMs, key, slot);
+    },
+  };
+}
+
 function createStore(db, now) {
+  const archive = archiveStatements(db);
   const selectCursor = db.prepare('SELECT cursor FROM cursors WHERE session=? AND time>=?');
   const putCursor = db.prepare('INSERT OR REPLACE INTO cursors VALUES(?, ?, ?)');
   const putSample = db.prepare(`INSERT INTO samples VALUES(?, ?, ?, ?)
     ON CONFLICT(session,slot) DO UPDATE SET time=excluded.time, payload=excluded.payload
     WHERE samples.payload != excluded.payload`);
-  const sessionRows = db.prepare('SELECT payload FROM samples WHERE session=? AND time>=? ORDER BY time, rowid');
-  const allRows = db.prepare('SELECT payload FROM samples WHERE time>=? ORDER BY time, rowid');
+  const sessionRows = db.prepare("SELECT session, slot, payload FROM samples WHERE session=? AND slot NOT GLOB 'h*' AND time>=?");
+  const allRows = db.prepare('SELECT session, slot, payload FROM samples WHERE time>=?');
   const pruneTable = table => db.prepare(`DELETE FROM ${table} WHERE time < ?
     OR rowid IN (SELECT rowid FROM ${table} ORDER BY time DESC LIMIT -1 OFFSET ?)`);
   const pruneSamples = pruneTable('samples');
@@ -76,6 +136,11 @@ function createStore(db, now) {
   }
   prune();
 
+  function readCursor(target) {
+    const row = selectCursor.get(sessionKey(target), now() - RETENTION_MS);
+    return row && JSON.parse(row.cursor);
+  }
+
   function record(batch) {
     const { conversationId, records, cursor } = batch;
     const key = sessionKey(batch);
@@ -84,16 +149,21 @@ function createStore(db, now) {
     let changed = false;
     db.exec('BEGIN IMMEDIATE');
     try {
+      const prior = readCursor(batch);
+      const existing = prior || archive.hasSamples(key);
+      if (existing) changed = archive.truncate(key, prior, cursor);
       for (const row of records) {
         if (!Number.isFinite(row.timestampMs) || row.timestampMs < time - RETENTION_MS || row.timestampMs > time + 300000) continue;
         const slot = row.generatorIndex == null ? 's' + row.stepIndex : 'g' + row.generatorIndex;
+        if (existing) archive.beforeWrite(key, slot, row);
         // Only usageRecords output is persisted. Never serialize a summary or raw RPC response.
         const payload = JSON.stringify({ ...row, conversationId: conversation });
         if (putSample.run(key, slot, row.timestampMs, payload).changes) changed = true;
       }
-      const { stepOffset, generatorOffset, checkpointIndex, lastModifiedTime } = cursor;
+      const { stepOffset, generatorOffset, checkpointIndex, lastModifiedTime, pendingStepOffset, retryGeneratorOffset } = cursor;
       const stamp = Date.parse(lastModifiedTime);
-      const cursorData = JSON.stringify({ stepOffset, generatorOffset, checkpointIndex, lastModifiedTime });
+      const cursorData = JSON.stringify({ stepOffset, generatorOffset, checkpointIndex, lastModifiedTime,
+        pendingStepOffset, retryGeneratorOffset });
       putCursor.run(key, Number.isFinite(stamp) ? Math.min(time, stamp) : time, cursorData);
       writes += records.length + 1;
       prune();
@@ -108,10 +178,7 @@ function createStore(db, now) {
 
   return {
     record,
-    readCursor(target) {
-      const row = selectCursor.get(sessionKey(target), now() - RETENTION_MS);
-      return row && JSON.parse(row.cursor);
-    },
+    readCursor,
     session(target) { return distinct(sessionRows.iterate(sessionKey(target), now() - RETENTION_MS)); },
     list() {
       prune();

@@ -39,6 +39,7 @@ test('native ProtoJSON uses display labels, reported speed, context and token de
   const requestHash = createHash('sha256').update('private-request').digest('hex');
   assert.deepEqual(row, {
     id: 'ssh:' + requestHash, conversationId: base.conversationId, generatorIndex: 4, stepIndex: 23,
+    aliases: [usageId(usage.responseId), usageId(usage.messageId)], coveredSteps: [25, 23],
     model: 'gpt-6.2-sol · ChatGPT 订阅 Fast (High)', responseModel: 'gpt-6.2-sol', modelEnum: 1370,
     status: 'success', retries: 1, role: 'execution', context: { usedTokens: 1024, maxTokens: 524288 },
     timestampMs: Date.parse(createdAt), ttftMs: 15234.567, streamingMs: 2000, durationMs: 17234.567,
@@ -57,6 +58,9 @@ test('request identities survive changed usage, reconnect offsets and missing pr
   assert.equal(next.outputTokens, 52);
   assert.notEqual(first.id, usageRecords({ ...base, generations: [updated] })[0].id);
   assert.notEqual(first.id, usageRecords({ ...base, trajectoryId: 'other', generations: [null, updated] })[0].id);
+  const replaced = generation({ customMetadata: {}, usage: { inputTokens: 30 },
+    chatStartMetadata: { createdAt: '2026-12-14T08:31:00.000Z' } });
+  assert.notEqual(first.id, usageRecords({ ...base, generations: [null, replaced] })[0].id);
   const rows = usageRecords({ ...base, generations: [generation({ customMetadata: {} }), generation({ customMetadata: {} })] });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].id, usageId(usage.responseId));

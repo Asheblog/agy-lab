@@ -38,7 +38,7 @@ function computeModelIdentity(raw) {
       `    const billedAt = request.timestampMs + (Number.isFinite(request.durationMs) && request.durationMs > 0 ? request.durationMs : 0);
     if (billedAt < start || billedAt > now) return false;`,
       `    const billedAt = request.timestampMs + (Number.isFinite(request.durationMs) && request.durationMs > 0 ? request.durationMs : 0);
-    if (isLabExternalModel(request.model)) {
+    if (request.isSshPeer || isLabExternalModel(request.model)) {
       const extStart = (status === 'active' || status === 'expired') ? start : rollingStart;
       return billedAt >= extStart && billedAt <= now;
     }
@@ -55,7 +55,7 @@ function computeModelIdentity(raw) {
       src,
       `  const width=Math.max(1,range.end-range.start);
   for(const r of selected){`,
-      `  const bucketStart=range?.status==='unstarted'&&selected.some(r=>isLabExternalModel(r.model))?Math.min(range.start,range.end-WEEKLY_QUOTA_DURATION_MS):range.start;
+      `  const bucketStart=range?.status==='unstarted'&&selected.some(r=>r.isSshPeer||isLabExternalModel(r.model))?Math.min(range.start,range.end-WEEKLY_QUOTA_DURATION_MS):range.start;
   const width=Math.max(1,range.end-bucketStart);
   for(const r of selected){`,
       'dashboard.mjs summarizeRequests unstarted external bucket span',

@@ -1373,6 +1373,28 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
     },
   });
   assert.equal(allUnstarted.match(reqs[0]), false, 'untouched official Gemini stays excluded when unstarted');
+  const remoteGemini = { ...reqs[0], deviceId: 'ssh', isSshPeer: true, timestampMs: now - 86400000 };
+  assert.equal(allUnstarted.match(remoteGemini), true, 'an untouched local quota cannot exclude remote Google usage');
+  assert.equal(allUnstarted.match({ ...remoteGemini, timestampMs: now - 8 * 86400000 }), false);
+  const panels = fs.readFileSync(path.join(bundledDir, 'lib', 'native-panels.js'), 'utf8');
+  const eventDefault = panels.slice(panels.indexOf('const hasActiveRows=Boolean(activeEmail&&raw.some'),
+    panels.indexOf('const [userPickedAccount,setUserPickedAccount]=R.useState(()=>hasInitAccount)'));
+  const initialAccount = (raw, initialFilter) => vm.runInNewContext(eventDefault + '\naccountFilter', {
+    raw, initialFilter, isRemoteSsh: false, activeEmail: 'local@example.com', showAccountFilter: true,
+    R: { useState: init => [init()] },
+  });
+  const localRows = [{ accountEmail: 'local@example.com' }];
+  assert.equal(initialAccount(localRows), 'local@example.com');
+  assert.equal(initialAccount([...localRows, remoteGemini]), 'all');
+  assert.equal(initialAccount([...localRows, remoteGemini], { account: 'local@example.com' }), 'local@example.com');
+  const sourceLogic = panels.slice(panels.indexOf('const sshOnly=effectiveDeviceFilter'), panels.indexOf('const setLabSourceFilter='));
+  const sourceFor = (device, viewState = {}) => vm.runInNewContext(sourceLogic + '\neffectiveLabSourceFilter', {
+    effectiveDeviceFilter: device, preset: 'weeklyQuota', viewState, showLabSourceFilter: true,
+    labSourceItems: [['google'], ['chatgpt'], ['all']],
+  });
+  assert.equal(sourceFor('all'), 'google');
+  assert.equal(sourceFor('ssh'), 'all');
+  assert.equal(sourceFor('ssh', { userPickedLabSource: true, labSourceFilter: 'chatgpt' }), 'chatgpt');
   assert.equal(allUnstarted.match(reqs[1]), true, 'external model still matches within rolling 7-day window');
   const unstartedSummary = summarizeRequests([
     { ...reqs[1], id: 'u1', timestampMs: now - 5 * 86400000 },

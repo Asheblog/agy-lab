@@ -2,7 +2,7 @@
 
 const { setTimeout: delay } = require('node:timers/promises');
 const { watchErrorBackends } = require('./error-backends.cjs');
-const { usageRecords } = require('./ssh-usage-records.cjs');
+const { usageRecords, isCheckpointStep, timestamp } = require('./ssh-usage-records.cjs');
 
 const LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PENDING = 4096;
@@ -31,25 +31,58 @@ function targetFor(conversationId, update, cutoff) {
   return { conversationId, trajectoryId, time, idle, summary: { stepCount, lastModifiedTime, trajectoryMetadata } };
 }
 
-// Query the steps tail only for a checkpoint or a missing timestamp.
-function stepRange(generations, stepCount, checkpointIndex) {
-  let stepOffset = stepCount;
-  for (const generation of generations) {
-    if (!generation) continue;
-    const { chatModel, stepIndices } = generation;
+// A request can need an older checkpoint or a step timestamp. Track these
+// separately so a failed step read never rewinds all successful generations.
+function stepRange(target, previous, generations, generatorOffset) {
+  const { stepCount } = target.summary;
+  const required = new Set();
+  const timestamps = new Map();
+  let checkpointIndex = previous?.checkpointIndex ?? -1;
+  let tailCovered = false;
+  if (previous?.pendingStepOffset != null) {
+    required.add(previous.pendingStepOffset);
+    if (checkpointIndex >= previous.pendingStepOffset) required.add(checkpointIndex);
+  }
+  for (const [i, generation] of generations.entries()) {
+    const { chatModel, stepIndices } = generation ?? {};
     const start = chatModel?.chatStartMetadata;
     const checkpoint = start?.checkpointIndex ?? 0;
     if (Number.isSafeInteger(checkpoint) && checkpoint > checkpointIndex && checkpoint < stepCount &&
         (checkpoint > 0 || (checkpoint === 0 && start?.stepsCoveredByCheckpoint?.length))) {
-      stepOffset = Math.min(stepOffset, checkpoint);
+      required.add(checkpoint);
       checkpointIndex = checkpoint;
     }
-    if (!chatModel?.usage || start?.createdAt || !Array.isArray(stepIndices)) continue;
+    if (!Array.isArray(stepIndices)) continue;
+    let first = stepCount;
     for (const index of stepIndices) {
-      if (Number.isSafeInteger(index) && index >= 0) stepOffset = Math.min(stepOffset, index);
+      if (index === stepCount - 1) tailCovered = true;
+      if (Number.isSafeInteger(index) && index >= 0) first = Math.min(first, index);
+    }
+    if (chatModel?.usage && !timestamp(start?.createdAt) && first < stepCount && !timestamps.has(first)) {
+      timestamps.set(first, generatorOffset + i);
+      required.add(first);
     }
   }
-  return { stepOffset, checkpointIndex };
+  // An idle conversation can end in manual compaction, even on first connect
+  // or if a generation and compaction both occurred while disconnected.
+  if (target.idle && !tailCovered) required.add(stepCount - 1);
+  let stepOffset = stepCount;
+  for (const index of required) stepOffset = Math.min(stepOffset, index);
+  return { stepOffset, checkpointIndex, required, timestamps };
+}
+
+function missingSteps(plan, steps) {
+  const pending = {};
+  for (const index of plan.required) {
+    const step = steps[index - plan.stepOffset];
+    const metadata = step?.metadata;
+    const generator = plan.timestamps.get(index);
+    const time = timestamp(metadata?.createdAt) ?? timestamp(metadata?.startedAt);
+    if (time || (generator == null && step?.type && !isCheckpointStep(step))) continue;
+    pending.pendingStepOffset = Math.min(pending.pendingStepOffset ?? index, index);
+    if (generator != null) pending.retryGeneratorOffset = Math.min(pending.retryGeneratorOffset ?? generator, generator);
+  }
+  return pending;
 }
 
 async function readArray(read, params, key) {
@@ -74,6 +107,9 @@ async function readUsage(backend, target, signal, report) {
   const { conversationId: cascadeId, summary } = target;
   // The last item can still be streaming when the summary first changes.
   let generatorOffset = Math.max(0, (previous?.generatorOffset ?? 0) - 1);
+  if (target.idle && previous?.retryGeneratorOffset != null) {
+    generatorOffset = Math.min(generatorOffset, previous.retryGeneratorOffset);
+  }
   const generators = () => readArray(backend.getGeneratorMetadata,
     { cascadeId, generatorMetadataOffset: generatorOffset, signal }, 'generatorMetadata');
   let generations = await generators();
@@ -83,36 +119,36 @@ async function readUsage(backend, target, signal, report) {
     previous = undefined;
     generations = await generators();
   }
-  const lastCheckpoint = previous?.checkpointIndex ?? -1;
-  let { stepOffset, checkpointIndex } = stepRange(generations, summary.stepCount, lastCheckpoint);
-  // Manual compaction can end a turn without a subsequent generation pointing
-  // at it. Inspect just the new trailing step once that conversation settles.
-  if (target.idle && previous && generatorOffset + generations.length === previous.generatorOffset &&
-      (!previous.lastModifiedTime || previous.stepOffset < summary.stepCount) &&
-      !generations.some(g => g?.stepIndices?.includes?.(summary.stepCount - 1))) {
-    stepOffset = Math.min(stepOffset, summary.stepCount - 1);
-  }
+  const plan = stepRange(target, previous, generations, generatorOffset);
+  const { stepOffset, checkpointIndex } = plan;
   let steps = [];
-  let complete = true;
-  if (stepOffset < summary.stepCount) {
+  let pending = {};
+  let retrySteps = false;
+  if (!target.idle && previous?.pendingStepOffset != null) {
+    // During a burst of updates defer a failed tail read until the turn settles.
+    pending = missingSteps(plan, []);
+    if (previous.retryGeneratorOffset != null) pending.retryGeneratorOffset = previous.retryGeneratorOffset;
+  } else if (stepOffset < summary.stepCount) {
     try {
       steps = await readArray(backend.getTrajectorySteps,
         { cascadeId, stepOffset, disableRehydration: true, signal }, 'steps');
-      if (checkpointIndex >= stepOffset + steps.length) throw new RangeError('Missing SSH checkpoint');
+      pending = missingSteps(plan, steps);
+      if (pending.pendingStepOffset != null) {
+        retrySteps = target.idle && !target.retried;
+        if (!retrySteps) report('usage-steps', new RangeError('Incomplete SSH steps'));
+      }
     } catch (error) {
       signal.throwIfAborted();
       report('usage-steps', error);
-      checkpointIndex = lastCheckpoint;
-      complete = false;
+      pending = missingSteps(plan, []);
     }
   }
   const records = usageRecords({ ...target, generations, generatorOffset, steps, stepOffset });
   const cursor = {
-    stepOffset: summary.stepCount, checkpointIndex,
-    generatorOffset: complete ? generatorOffset + generations.length : (previous?.generatorOffset ?? 0),
-    lastModifiedTime: target.idle && complete ? summary.lastModifiedTime : '',
+    stepOffset: summary.stepCount, checkpointIndex, generatorOffset: generatorOffset + generations.length, ...pending,
+    lastModifiedTime: target.idle && pending.pendingStepOffset == null ? summary.lastModifiedTime : '',
   };
-  return { records, cursor };
+  return { records, cursor, retrySteps };
 }
 
 function matches(target, cursor) {
@@ -173,8 +209,15 @@ class SshCollector {
     this.current = { target, controller };
     this.nextRead = Date.now() + INTERVAL_MS;
     try {
-      const result = await readUsage(this.backend, target, controller.signal, (stage, error) => this.report(stage, error));
-      if (!controller.signal.aborted) this.save(target, result);
+      const { retrySteps, ...result } = await readUsage(this.backend, target, controller.signal,
+        (stage, error) => this.report(stage, error));
+      if (controller.signal.aborted) return;
+      this.save(target, result);
+      // The final summary may arrive before its steps. Give the settled turn
+      // one rate-limited retry without waiting for another user message.
+      if (retrySteps && !this.queue.has(target.conversationId)) {
+        this.queue.set(target.conversationId, { ...target, previous: result.cursor, retried: true });
+      }
     } catch (error) {
       if (!controller.signal.aborted) this.report('usage', error);
     } finally {

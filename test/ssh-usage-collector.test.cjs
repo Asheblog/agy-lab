@@ -179,7 +179,7 @@ test('updates during a read coalesce and reuse the resulting cursor; disconnect 
     const connection = f.connect();
     await tick();
     const stream = f.streams[0];
-    stream.write({ updates: { main: summary() } });
+    stream.write({ updates: { main: summary(4, { status: 'CASCADE_RUN_STATUS_RUNNING' }) } });
     await started.promise;
     for (let i = 5; i < 20; i++) stream.write({ updates: { main: summary(i) } });
     await tick();
@@ -220,12 +220,17 @@ test('stale replies from replaced connections are discarded, and step failure pr
     assert.equal(result.conversationId, 'active');
     assert.equal(result.records.length, 2);
     assert.equal(result.cursor.lastModifiedTime, '');
-    assert.equal(result.cursor.generatorOffset, 0);
+    assert.equal(result.cursor.generatorOffset, 2);
+    assert.equal(result.cursor.pendingStepOffset, 0);
     assert.deepEqual(f.failures, [{ hostId: 'server', code: 7, stage: 'usage-steps' }]);
     assert.equal(f.saved.length, 1);
   });
 
-test('a standalone compaction at the end of a turn is counted before the next generation',
+for (const [scenario, previous] of [
+  ['on first connection', undefined],
+  ['after an offline generation', { stepOffset: 3, generatorOffset: 0, lastModifiedTime: summary(3).lastModifiedTime }],
+  ['without another generation', { stepOffset: 4, generatorOffset: 1, lastModifiedTime: summary(4).lastModifiedTime }],
+]) test('standalone compaction is counted ' + scenario,
   { timeout: 5000 }, async context => {
     const ready = Promise.withResolvers();
     const f = fixture(context, ({ method }) => {
@@ -234,7 +239,7 @@ test('a standalone compaction at the end of a turn is counted before the next ge
         metadata: { createdAt, modelUsage: { inputTokens: 400, outputTokens: 30 } } }] };
     });
     f.watch({
-      readCursor: () => ({ stepOffset: 4, generatorOffset: 1, lastModifiedTime: summary(4).lastModifiedTime }),
+      readCursor: () => previous,
       record: ready.resolve,
     });
     f.connect();
@@ -245,3 +250,90 @@ test('a standalone compaction at the end of a turn is counted before the next ge
     assert.equal(records.find(r => r.role === 'compaction').inputTokens, 400);
     assert.doesNotMatch(JSON.stringify(records), /private/);
   });
+
+test('an incomplete timestamp lookup resumes at the affected generation and keeps valid samples',
+  { timeout: 5000 }, async context => {
+    const first = Promise.withResolvers();
+    const second = Promise.withResolvers();
+    const all = [generation(0), generation(1), generation(2, { createdAt: undefined }), generation(3)];
+    const f = fixture(context, ({ method, request }) => {
+      if (method === generationMethod) return { generatorMetadata: all.slice(request.generatorMetadataOffset) };
+      assert.equal(request.stepOffset, 2);
+      return f.saved.length ? { steps: [{ metadata: { startedAt: createdAt } }] } : {};
+    });
+    f.watch({
+      readCursor: () => f.saved[0]?.cursor,
+      record: row => (f.saved.length === 1 ? first : second).resolve(row),
+    });
+    const update = { updates: { session: summary(4) } };
+    const initial = f.connect();
+    await tick();
+    f.streams[0].write(update);
+    const partial = await first.promise;
+    assert.equal(partial.cursor.generatorOffset, 4);
+    assert.equal(partial.cursor.lastModifiedTime, '');
+    assert.equal(partial.cursor.retryGeneratorOffset, 2);
+    assert.deepEqual(partial.records.map(row => row.generatorIndex), [0, 1, 3]);
+    initial.abort();
+    f.connect();
+    await tick();
+    f.streams[1].write(update);
+    const complete = await second.promise;
+    assert.equal(f.calls[2].request.generatorMetadataOffset, 2);
+    assert.deepEqual(complete.records.map(row => row.generatorIndex), [2, 3]);
+    assert.equal(complete.cursor.lastModifiedTime, summary(4).lastModifiedTime);
+    assert.equal(complete.cursor.pendingStepOffset, undefined);
+    assert.equal(complete.cursor.retryGeneratorOffset, undefined);
+  });
+
+test('an incomplete steps tail defers recovery during live updates without reloading all generations',
+  { timeout: 5000 }, async context => {
+    const done = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
+    const all = [generation(0), generation(2, { checkpointIndex: 1 }), generation(3), generation(4), generation(5)];
+    const f = fixture(context, ({ method, request }) => {
+      if (method === generationMethod) return { generatorMetadata: all.slice(request.generatorMetadataOffset, 4 + f.saved.length) };
+      if (!f.saved.length) return { steps: [{}] };
+      return { steps: [{ type: 23, metadata: { createdAt, modelUsage: { outputTokens: 10 } } }] };
+    });
+    f.watch({ record: row => done[f.saved.length - 1].resolve(row) });
+    f.connect();
+    await tick();
+    const send = (n, status) => f.streams[0].write({ updates: { session: summary(n, { status }) } });
+    send(5, 1);
+    const partial = await done[0].promise;
+    assert.equal(partial.cursor.pendingStepOffset, 1);
+    assert.equal(partial.cursor.lastModifiedTime, '');
+    assert.equal(partial.cursor.generatorOffset, 4);
+    send(6, 2);
+    const live = await done[1].promise;
+    assert.equal(live.cursor.pendingStepOffset, 1);
+    assert.equal(live.records.at(-1).generatorIndex, 4);
+    send(6, 1);
+    const complete = await done[2].promise;
+    assert.equal(complete.cursor.pendingStepOffset, undefined);
+    assert.equal(complete.cursor.lastModifiedTime, summary(6).lastModifiedTime);
+    assert.equal(complete.records.find(r => r.kind === 'checkpoint').stepIndex, 1);
+    assert.deepEqual(f.calls.filter(c => c.method === generationMethod).map(c => c.request.generatorMetadataOffset), [0, 3, 4]);
+    assert.deepEqual(f.calls.filter(c => c.method === stepMethod).map(c => c.request.stepOffset), [1, 1]);
+  });
+
+test('an unfinished terminal checkpoint remains pending until metadata arrives', { timeout: 5000 }, async context => {
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const f = fixture(context, ({ method }) => {
+    if (method === generationMethod) return { generatorMetadata: [generation(1)] };
+    const metadata = f.saved.length ? { createdAt, modelUsage: { outputTokens: 20 } } : {};
+    return { steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT', metadata }] };
+  });
+  f.watch({ record: row => (f.saved.length === 1 ? first : second).resolve(row) });
+  f.connect();
+  await tick();
+  const update = { updates: { session: summary(3) } };
+  f.streams[0].write(update);
+  const partial = await first.promise;
+  assert.equal(partial.cursor.pendingStepOffset, 2);
+  assert.equal(partial.cursor.lastModifiedTime, '');
+  const complete = await second.promise;
+  assert.equal(complete.cursor.pendingStepOffset, undefined);
+  assert.equal(complete.records.find(r => r.kind === 'checkpoint').outputTokens, 20);
+});

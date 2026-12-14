@@ -85,8 +85,14 @@ function identifiers(...values) {
   return values.filter(value => typeof value === 'string' && value.length > 0 && value.length <= 1024);
 }
 
-function recordId(batch, ids, type, index) {
-  return usageId(ids[0] || JSON.stringify([batch.conversationId, batch.trajectoryId, type, index]));
+// Provider IDs can arrive after the first usage sample. A fallback includes
+// start time because rolling back a turn can reuse both trajectory and index.
+function identity(batch, ids, type, index, time) {
+  if (!ids.length) {
+    return { id: usageId(JSON.stringify([batch.conversationId, batch.trajectoryId, type, index, time])), provisional: true };
+  }
+  const [id, ...aliases] = [...new Set(ids)].map(usageId);
+  return aliases.length ? { id, aliases } : { id };
 }
 
 function modelFields(chat, metadata, model) {
@@ -126,7 +132,8 @@ function generationRecord(batch, generation, generatorIndex) {
   if (model && executor) role = model === executor ? 'execution' : 'planner';
   const row = {
     conversationId: batch.conversationId, generatorIndex, stepIndex,
-    id: recordId(batch, ids, 'generation', generatorIndex), ...times, ...counts,
+    ...identity(batch, ids, 'generation', generatorIndex, times.timestampMs), ...times, ...counts,
+    ...(indices.length > 1 && { coveredSteps: indices }),
     ...modelFields(chat, metadata, model),
     role,
     ...(maxTokens && { context: { maxTokens, usedTokens: count(window.estimatedTokensUsed) } }),
@@ -143,8 +150,12 @@ function generationRecord(batch, generation, generatorIndex) {
   batch.records.set(row.id, row);
 }
 
+function isCheckpointStep(step) {
+  return step?.type === 23 || step?.type === 'CORTEX_STEP_TYPE_CHECKPOINT';
+}
+
 function checkpointRecord(batch, step, stepIndex) {
-  if (batch.covered.has(stepIndex) || (step?.type !== 23 && step?.type !== 'CORTEX_STEP_TYPE_CHECKPOINT')) return;
+  if (batch.covered.has(stepIndex) || !isCheckpointStep(step)) return;
   const metadata = step.metadata;
   let usage = metadata?.modelUsage;
   if (!tokens(usage) && Array.isArray(metadata?.retryInfos)) {
@@ -160,9 +171,9 @@ function checkpointRecord(batch, step, stepIndex) {
   const model = modelKey(usage.model) || modelKey(metadata.generatorModel);
   const cleared = step.status === 5 || step.status === 'CORTEX_STEP_STATUS_CLEARED';
   const kind = cleared || step.checkpoint?.sessionSummary ? 'compaction' : 'checkpoint';
-  const id = recordId(batch, ids, 'step', stepIndex);
-  batch.records.set(id, {
-    id, conversationId: batch.conversationId, stepIndex, ...counts, ...times, kind, role: kind,
+  const key = identity(batch, ids, 'step', stepIndex, times.timestampMs);
+  batch.records.set(key.id, {
+    ...key, conversationId: batch.conversationId, stepIndex, ...counts, ...times, kind, role: kind,
     model: label(info?.displayName) || batch.names.get(model) || label(info?.modelName),
     retries: 0, status: counts.outputTokens ? 'success' : 'recorded',
   });
@@ -180,4 +191,4 @@ function usageRecords({ conversationId, trajectoryId, generations = [], generato
   return [...batch.records.values()].sort((a, b) => a.timestampMs - b.timestampMs);
 }
 
-module.exports = { usageId, usageRecords };
+module.exports = { usageId, usageRecords, isCheckpointStep, timestamp };
