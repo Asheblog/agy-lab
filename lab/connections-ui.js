@@ -21,11 +21,12 @@ function reportError(error) {
 }
 
 function updateControls() {
-  $('googleAccounts').querySelectorAll('button').forEach(control => { control.disabled = busy; });
-  $('googleAdd').disabled = busy;
-  $('googleImportOpen').disabled = busy;
-  $('googleImport').querySelectorAll('button, textarea, select, input[type="file"]').forEach(control => { control.disabled = busy; });
-  $('googleBackupRows').inert = busy;
+  const googleDisabled = busy || !$('googleIdentityNotice').hidden;
+  $('googleSection').querySelectorAll('button, textarea, select, input[type="file"]').forEach(control => {
+    control.disabled = googleDisabled;
+  });
+  $('googleBackupCancel').disabled = busy;
+  $('googleBackupRows').inert = googleDisabled;
   $('historyMode').disabled = busy;
   $('proxySettings').inert = busy;
   $('mcpSettings').inert = busy;

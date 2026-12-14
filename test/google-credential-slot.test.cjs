@@ -198,6 +198,27 @@ test('composite slot reads fallback files for missing, signed-out, or unreadable
   }
 });
 
+test('an active keyring login without an email takes precedence over a stale file', async t => {
+  for (const mac of [true, false]) {
+    const composite = compositeFixture(t, { mac });
+    const { accounts, slot, writes } = fixture(t);
+    Object.assign(slot, composite.slot);
+    const stale = JSON.stringify(accountPayload('stale@example.test', 'stale'));
+    const active = JSON.stringify(accountPayload(undefined, 'active'));
+    for (const unified of [false, true]) {
+      if (unified) writeFixture(composite.flag);
+      const keyring = unified ? composite.unifiedKeyring : composite.keyring;
+      const file = unified ? composite.unifiedFile : composite.filePath;
+      keyring.value = keyring.valueFromPayload(active);
+      writeFixture(file, stale);
+      assert.equal(await slot.read(), keyring.value);
+      assert.deepEqual(await accounts.list(), { supported: true, identityMissing: true, accounts: [] });
+      assert.equal(writes(), 0);
+      assert.equal(fs.readFileSync(file, 'utf8'), stale);
+    }
+  }
+});
+
 test('keyring timeout marker selects file until expiry and successful writes clear the marker', async t => {
   const { slot, keyring, filePath, marker } = compositeFixture(t);
   const old = JSON.stringify(accountPayload('old@example.test', 'fixture-old'));

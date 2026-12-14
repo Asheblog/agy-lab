@@ -10,10 +10,12 @@ const { createWindowsCredentialSlot } = require('./google-credential-slot-window
 const execFile = promisify(childProcess.execFile);
 const format = /^go-keyring-base64:[A-Za-z0-9+/]+={0,2}$/;
 const KEYRING_UNAVAILABLE = '系统密钥环（Secret Service）或 Python 的 libsecret 绑定不可用，暂不支持切换 Google 账号。';
+const INVALID_LOGIN = '无法识别 Lab 的 Google 登录格式。';
+const MISSING_IDENTITY = '当前 Google 登录记录缺少邮箱，无法确认账号。请在主窗口重新登录后再试。';
 
 function createKeychainSlot({ service, account }) {
   function payloadOf(value) {
-    if (typeof value !== 'string' || !format.test(value)) throw new Error('无法识别 Lab 的 Google 登录格式。');
+    if (typeof value !== 'string' || !format.test(value)) throw new Error(INVALID_LOGIN);
     return Buffer.from(value.slice('go-keyring-base64:'.length), 'base64').toString('utf8');
   }
   function valueFromPayload(payload) {
@@ -29,7 +31,7 @@ function createKeychainSlot({ service, account }) {
     }
   }
   async function write(value) {
-    if (typeof value !== 'string' || !format.test(value)) throw new Error('无法识别 Lab 的 Google 登录格式。');
+    if (typeof value !== 'string' || !format.test(value)) throw new Error(INVALID_LOGIN);
     const quote = value => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
     if (/[\r\n]/.test(service) || /[\r\n]/.test(account)) throw new Error('无法写入钥匙串中的 Google 登录。');
     await new Promise((resolve, reject) => {
@@ -122,24 +124,47 @@ async function retireLoginFiles(files, action) {
   }
 }
 function extractProfileEmail(data) {
-  if (typeof data?.id_token_email === 'string' && data.id_token_email) return data.id_token_email;
+  if (typeof data?.id_token_email === 'string' && data.id_token_email.trim()) return data.id_token_email;
   try {
     const payload = JSON.parse(Buffer.from(data.id_token.split('.')[1], 'base64url').toString('utf8'));
-    return typeof payload.email === 'string' && payload.email ? payload.email : undefined;
+    return typeof payload.email === 'string' && payload.email.trim() ? payload.email : undefined;
   } catch { return undefined; }
 }
-function credentialOf(slot, value) {
-  try {
-    const data = JSON.parse(slot.payloadOf(value));
-    const email = extractProfileEmail(data);
-    if (typeof data?.token?.refresh_token !== 'string' || !data.token.refresh_token || !email) throw new Error();
-    const profile = data.id_token_email === email ? data : { ...data, id_token_email: email };
-    return { profile, email, refreshToken: data.token.refresh_token,
-      hasAccess: typeof data.token.access_token === 'string' && data.token.access_token.length > 0,
-      expiry: typeof data.token.expiry === 'string' ? data.token.expiry : undefined };
-  } catch {
-    throw new Error('无法识别 Lab 的 Google 登录格式。');
+function parseLogin(slot, value) {
+  let data;
+  try { data = JSON.parse(slot.payloadOf(value)); } catch { throw new Error(INVALID_LOGIN); }
+  // A signed-out language server can leave a record with a null token.
+  if (data?.token === null) return undefined;
+  const refreshToken = data?.token?.refresh_token;
+  if (typeof refreshToken !== 'string' || !refreshToken.trim()) throw new Error(INVALID_LOGIN);
+  const hasAccess = typeof data.token.access_token === 'string' && Boolean(data.token.access_token.trim());
+  const email = extractProfileEmail(data);
+  if (!email) {
+    // A live native login may have both tokens but no identity. It must still
+    // take precedence over a stale file, and must never become a saved profile.
+    if (hasAccess) return { identityMissing: true };
+    throw new Error(INVALID_LOGIN);
   }
+  const profile = data.id_token_email === email ? data : { ...data, id_token_email: email };
+  return { profile, email, refreshToken, hasAccess,
+    expiry: typeof data.token.expiry === 'string' ? data.token.expiry : undefined };
+}
+function credentialOf(slot, value) {
+  const login = parseLogin(slot, value);
+  if (!login) throw new Error(INVALID_LOGIN);
+  if (login.identityMissing) throw new Error(MISSING_IDENTITY);
+  return login;
+}
+async function readLogin(slot, { allowMissingIdentity = false } = {}) {
+  const value = await slot.read();
+  if (value === undefined) return undefined;
+  const login = parseLogin(slot, value);
+  if (!login) return undefined;
+  if (login.identityMissing) {
+    if (allowMissingIdentity) return login;
+    throw new Error(MISSING_IDENTITY);
+  }
+  return { value, email: login.email, hasAccess: login.hasAccess };
 }
 
 function isTokenlessPayload(payload) {
@@ -178,8 +203,7 @@ function createCompositeCredentialSlot({ keyring, filePath, keyringMarkerPath, u
     try { value = await kr.read(); } catch (error) { readError = error; }
     if (value !== undefined) {
       try {
-        credentialOf(kr, value);
-        return value;
+        if (parseLogin(kr, value)) return value;
       } catch {
         // A malformed login must not hide a valid fallback. If neither works,
         // preserve the original value so the account list can report its error.
@@ -284,4 +308,4 @@ function labSlot() {
     unifiedFlagPath: path.join(directory, 'agy-lab-001-unified-session'),
   });
 }
-module.exports = { credentialOf, createKeychainSlot, createWindowsCredentialSlot, createCompositeCredentialSlot, labSlot };
+module.exports = { credentialOf, readLogin, createKeychainSlot, createWindowsCredentialSlot, createCompositeCredentialSlot, labSlot };

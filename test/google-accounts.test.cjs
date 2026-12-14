@@ -344,7 +344,7 @@ test('does not overwrite the store when the slot value is malformed', async t =>
   slot.value = value('a@example.test');
   await accounts.list();
   const original = fs.readFileSync(storageFile, 'utf8');
-  for (const invalid of ['bad', 'go-keyring-base64:abc', value('', 'token'), value('b@example.test', '')]) {
+  for (const invalid of ['bad', 'go-keyring-base64:abc', encoded({ token: {} }), value('b@example.test', '')]) {
     slot.value = invalid;
     await assert.rejects(accounts.list(), { message: '无法识别 Lab 的 Google 登录格式。' });
     assert.equal(fs.readFileSync(storageFile, 'utf8'), original);

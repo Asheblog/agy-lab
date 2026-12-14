@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
-const { credentialOf, labSlot } = require('./google-credential-slot.cjs');
+const { credentialOf, readLogin, labSlot } = require('./google-credential-slot.cjs');
 const restarter = require('./ls-restart.cjs');
 const { exchangeGoogleRefreshToken, isConfigured } = require('./google-oauth.cjs');
 const { ACCESS_REJECTED, verifyRenewedGoogleProfile } = require('./google-backup.cjs');
@@ -13,14 +13,6 @@ const AUTO_REFRESH_MARGIN = 10 * 60 * 1000;
 const AUTO_REFRESH_COOLDOWN = 15 * 60 * 1000;
 const NATIVE_VERIFICATION_MAX_AGE = 45 * 60 * 1000;
 
-// After a sign-out the language server can leave a login whose token is null.
-async function readLogin(slot) {
-  const value = await slot.read();
-  if (value === undefined) return undefined;
-  let data;
-  try { data = JSON.parse(slot.payloadOf(value)); } catch { /* credentialOf reports the format. */ }
-  return data?.token === null ? undefined : value;
-}
 function withoutWriterId(slot, value) {
   const profile = JSON.parse(slot.payloadOf(value));
   if (!Object.hasOwn(profile, 'writer_id')) return value;
@@ -106,11 +98,12 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       writeStore(data);
     }
   }
-  async function sync() {
+  async function sync(options) {
     const data = readStore();
-    const value = await readLogin(slot);
-    if (value === undefined) return { data, current: undefined };
-    const { email: current, hasAccess } = credentialOf(slot, value);
+    const login = await readLogin(slot, options);
+    if (!login) return { data };
+    if (login.identityMissing) return { data, identityMissing: true };
+    const { value, email: current, hasAccess } = login;
     if (!hasAccess) {
       // A refresh-only value identifies the selected account only if this exact login was verified.
       const now = Date.now();
@@ -123,8 +116,8 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
   }
   async function listNow() {
     if (slot.isAvailable && !await slot.isAvailable()) return { supported: false, accounts: [] };
-    const { data, current } = await sync();
-    return { supported: true, accounts: data.accounts.map(row => {
+    const { data, current, identityMissing } = await sync({ allowMissingIdentity: true });
+    return { supported: true, ...(identityMissing && { identityMissing }), accounts: data.accounts.map(row => {
       const credential = credentialOf(slot, row.value);
       if (sameEmail(row.email, current)) return { email: row.email, current: true };
       const refreshing = matchesRenewal(row, renewals.get(row.email.toLowerCase()));
@@ -191,18 +184,15 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     if (!target) throw new Error('该 Google 账号已移除。');
     return target;
   }
-  async function nativeEmail(includeIncomplete) {
-    const value = await readLogin(slot);
-    if (value === undefined) return undefined;
-    const { email, hasAccess } = credentialOf(slot, value);
-    return includeIncomplete || hasAccess ? email : undefined;
-  }
   function isCurrentRenewal(job) {
     return !job.removed && renewals.get(job.email.toLowerCase()) === job;
   }
   function updateRenewal(job, update) {
     return serialize(async () => {
-      if (!isCurrentRenewal(job) || sameEmail(job.email, await nativeEmail(job.background))) return undefined;
+      if (!isCurrentRenewal(job)) return undefined;
+      const login = await readLogin(slot, { allowMissingIdentity: true });
+      if (login?.identityMissing) return undefined;
+      if ((job.background || login?.hasAccess) && sameEmail(job.email, login?.email)) return undefined;
       const data = readStore();
       const row = data.accounts.find(account => sameEmail(account.email, job.email));
       if (row) return update(data, row);
@@ -365,8 +355,9 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     });
     if (!due.length) return undefined;
     if (slot.isAvailable && !await slot.isAvailable()) return undefined;
-    const current = await nativeEmail(true);
-    const target = due.find(row => !sameEmail(current, row.email));
+    const login = await readLogin(slot, { allowMissingIdentity: true });
+    if (login?.identityMissing) return undefined;
+    const target = due.find(row => !sameEmail(login?.email, row.email));
     return target && startRenewal(target, credentialOf(slot, target.value), true);
   }
   async function runRenewalRound() {
@@ -416,7 +407,11 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     return mutation(async () => {
       const { data, slotEmail } = await sync();
       if (!data.accounts.some(row => sameEmail(row.email, email))) throw new Error('该 Google 账号已移除。');
-      if (sameEmail(slotEmail, email)) await restartWith(() => slot.remove());
+      if (sameEmail(slotEmail, email)) await restartWith(async () => {
+        const login = await readLogin(slot);
+        if (login && !sameEmail(login.email, email)) throw new Error('当前 Google 账号已变化，请确认后再移除。');
+        await slot.remove();
+      });
       data.accounts = data.accounts.filter(row => !sameEmail(row.email, email));
       writeStore(data);
       const key = email.toLowerCase();

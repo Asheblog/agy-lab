@@ -54,7 +54,7 @@
     const txt = makeText(lang);
     let destroyed = false;
     let busy = false;
-    let state = { supported: false, accounts: [], importAvailable: false };
+    let state = { supported: false, accounts: [], importAvailable: false, identityMissing: false };
     let overlay = quotaOverlay;
     let fileContents = '';
     const backup = ui.createGoogleImportPreview(api, renderBackupRows);
@@ -66,6 +66,9 @@
     const sectionHead = el('div', { className: 'agy-lab-section-head' },
       titleEl,
       el('div', { className: 'agy-lab-toolbar' }, importOpenBtn, addBtn));
+    const identityNotice = el('div', { className: 'agy-lab-status', role: 'status', hidden: true }, txt(
+      '当前 Google 登录记录缺少邮箱，账号列表暂时只读。请在主窗口重新登录后再试。',
+      'The current Google sign-in has no email address. Saved accounts are read-only until you sign in again in the main window.'));
     const bodyHost = el('div', null);
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
 
@@ -91,12 +94,14 @@
       el('div', { className: 'agy-lab-toolbar', style: { justifyContent: 'flex-end' } }, chooseBtn, cancelBtn, submitBtn));
 
     const card = el('div', { className: 'agy-lab-card' }, bodyHost, importDrawer);
-    root.append(sectionHead, card, statusEl);
+    root.append(sectionHead, identityNotice, card, statusEl);
     container.replaceChildren(root);
 
     function syncDisabled() {
-      root.querySelectorAll('button, textarea, input[type="file"]').forEach(node => { node.disabled = busy; });
-      backupRows.inert = busy;
+      const disabled = busy || state.identityMissing;
+      root.querySelectorAll('button, textarea, input[type="file"]').forEach(node => { node.disabled = disabled; });
+      cancelBtn.disabled = busy;
+      backupRows.inert = disabled;
     }
 
     async function runBusy(message, fn, statusNode = statusEl) {
@@ -184,7 +189,7 @@
         }
         statusEl.textContent = txt('正在向 Google 验证账号…', 'Verifying with Google…');
         const result = await api.googleBackupImport(text, selectedBoxes.map(b => Number(b.value)));
-        applyState({ supported: true, accounts: result.accounts, importAvailable: result.importAvailable });
+        applyState(result);
         const byIndex = new Map(result.results.map(item => [item.index, item]));
         let imported = 0;
         let failed = 0;
@@ -284,6 +289,7 @@
     function renderAccounts() {
       root.hidden = !state.supported;
       if (!state.supported) return;
+      identityNotice.hidden = !state.identityMissing;
       importOpenBtn.hidden = !state.importAvailable;
       if (!state.importAvailable && !importDrawer.hidden) showBackup(false);
       titleEl.textContent = state.accounts.length
@@ -291,13 +297,15 @@
         : txt('Google 账号', 'Google Accounts');
 
       if (!state.accounts.length) {
-        bodyHost.replaceChildren(el('div', { className: 'agy-lab-empty' }, txt('在主窗口登录 Google 后，账号会显示在这里。', 'Sign in to Google in the main window to manage accounts here.')));
+        const emptyText = state.identityMissing ? txt('暂无已保存的 Google 账号。', 'No saved Google accounts.')
+          : txt('在主窗口登录 Google 后，账号会显示在这里。', 'Sign in to Google in the main window to manage accounts here.');
+        bodyHost.replaceChildren(el('div', { className: 'agy-lab-empty' }, emptyText));
         syncDisabled();
         return;
       }
 
       if (overlay) {
-        const capEmail = String(overlay.capEmail || '').trim().toLowerCase();
+        const capEmail = state.identityMissing ? '' : String(overlay.capEmail || '').trim().toLowerCase();
         const resolvedRows = state.accounts.map(acct => {
           const key = acct.email.trim().toLowerCase();
           const cached = overlay.byEmail?.get(key) || null;
@@ -326,7 +334,7 @@
                 const date = formatResetDate(cached.syncedAtMs, lang);
                 const label = isLive ? txt(`缓存于 ${date}`, `Cached ${date}`) : txt(`上次同步 ${date}`, `Synced ${date}`);
                 subText = el('div', { className: 'agy-lab-sub' }, label);
-              } else if (!isLive) {
+              } else if (!isLive && !state.identityMissing) {
                 subText = el('div', { className: 'agy-lab-sub' }, txt('切到此账号后自动同步额度', 'Quota syncs once active'));
               }
               const fmtMoney = overlay.formatMoney || (v => `$${Number(v).toFixed(2)}`);
@@ -358,6 +366,7 @@
       if (!next || destroyed) return;
       state = {
         supported: Boolean(next.supported),
+        identityMissing: Boolean(next.identityMissing),
         accounts: Array.isArray(next.accounts) ? next.accounts : [],
         importAvailable: typeof next.importAvailable === 'boolean' ? next.importAvailable : state.importAvailable,
       };

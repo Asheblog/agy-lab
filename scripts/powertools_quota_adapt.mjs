@@ -520,6 +520,7 @@ function patchPanels(src, replaceOnce) {
       const labGoogleAccounts=Array.isArray(labQuota?.google?.accounts)?labQuota.google.accounts:[];
       const renderLabGoogleAccounts=()=>{
         if(!globalThis.__agyLabManaged||isRemoteSsh||labGoogleAccounts.length<=1)return null;
+        const liveEmail=labQuota.google.identityMissing?'':capEmail;
         const poolSummary=(acctGroups,poolRe)=>{
           const grp=(acctGroups||[]).find(g=>poolRe.test(String(g?.displayName||''))||(g?.buckets||[]).some(b=>poolRe.test(String(b?.bucketId||''))));
           if(!grp)return null;
@@ -553,7 +554,7 @@ function patchPanels(src, replaceOnce) {
         };
         const hasArgon=labGoogleAccounts.some(acct=>{
           const key=String(acct.email||'').trim().toLowerCase();
-          const isLive=Boolean(acct.current||(capEmail&&key===capEmail));
+          const isLive=Boolean(acct.current||(liveEmail&&key===liveEmail));
           const gs=isLive&&liveGroups.length?liveGroups:(acct.groups||[]);
           return Boolean(poolSummary(gs,/argon/i));
         });
@@ -568,8 +569,8 @@ function patchPanels(src, replaceOnce) {
                 h('th',{className:'numeric'},text('近 7 天本机用量','Local 7d usage')))),
               h('tbody',null,...labGoogleAccounts.map(acct=>{
                 const key=String(acct.email||'').trim().toLowerCase();
-                const isLive=Boolean(acct.current||(capEmail&&key===capEmail));
-                const hasLive=Boolean(capEmail&&key===capEmail&&liveGroups.length);
+                const isLive=Boolean(acct.current||(liveEmail&&key===liveEmail));
+                const hasLive=Boolean(liveEmail&&key===liveEmail&&liveGroups.length);
                 const acctGroups=hasLive?liveGroups:(acct.groups||[]);
                 const usage=labUsageByGoogleEmail.get(key);
                 const plan=isLive?(cap.plan||acct.planName):acct.planName;

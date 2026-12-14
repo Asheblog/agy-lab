@@ -131,6 +131,23 @@ test('adopts newer legacy snapshots for saved accounts and removes both copies',
   assert.deepEqual(cache.mergeAccounts([{ email: 'a@example.test' }])[0].groups, []);
 });
 
+test('an unidentified login preserves cached quota without assuming the saved account is inactive', async t => {
+  const cache = createGoogleQuotaCache({ file: path.join(makeTempDir(t), 'quota.json'), now: () => 3000 });
+  const email = 'saved@example.test';
+  cache.recordSnapshot({ email, syncedAtMs: 1000, groups: [{ displayName: 'Gemini',
+    buckets: [{ bucketId: 'gemini-weekly', remainingFraction: 0.2, resetTimeMs: 2000 }] }] });
+  const desktop = createDesktopGoogleQuota({
+    cache, listGoogle: async () => ({ supported: true, identityMissing: true, accounts: [{ email, current: false }] }),
+  });
+  const snapshot = await desktop.getSnapshot();
+  assert.equal(snapshot.identityMissing, true);
+  assert.equal(snapshot.accounts[0].current, false);
+  const bucket = snapshot.accounts[0].groups[0].buckets[0];
+  assert.equal(bucket.resetPassed, true);
+  assert.equal(bucket.isReset, false);
+  assert.equal(bucket.effectiveFraction, 0.2);
+});
+
 test('createDesktopGoogleQuota merges saved accounts, normalizes emails, and notifies listeners', async t => {
   const dir = makeTempDir(t);
   const cache = createGoogleQuotaCache({ file: path.join(dir, 'google-quota-cache.json') });

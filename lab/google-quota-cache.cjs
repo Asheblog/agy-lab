@@ -40,7 +40,7 @@ function normalizeGroups(groups) {
   return out;
 }
 
-function projectGroups(groups, syncedAtMs, nowMs, isCurrent) {
+function projectGroups(groups, syncedAtMs, nowMs, isInactive) {
   return (Array.isArray(groups) ? groups : []).map(group => ({
     displayName: group.displayName,
     buckets: (Array.isArray(group.buckets) ? group.buckets : []).map(bucket => {
@@ -48,7 +48,7 @@ function projectGroups(groups, syncedAtMs, nowMs, isCurrent) {
       const snapshotAfterReset = Number.isFinite(syncedAtMs) && hasReset && syncedAtMs >= bucket.resetTimeMs;
       const resetPassed = Boolean(hasReset && !snapshotAfterReset && nowMs >= bucket.resetTimeMs
         && bucket.remainingFraction != null && bucket.remainingFraction < 1);
-      const isReset = !isCurrent && resetPassed;
+      const isReset = isInactive && resetPassed;
       return {
         ...bucket,
         effectiveFraction: isReset ? 1 : bucket.remainingFraction,
@@ -150,7 +150,7 @@ function createGoogleQuotaCache({ file, legacySnapshotsFile, now = Date.now } = 
     removeLegacySnapshot(key);
   }
 
-  function mergeAccounts(savedAccounts = [], nowMs = now()) {
+  function mergeAccounts(savedAccounts = [], nowMs = now(), { identityMissing = false } = {}) {
     const state = readState();
     let legacy;
     try { legacy = readLegacySnapshots(); } catch { legacy = new Map(); }
@@ -173,7 +173,7 @@ function createGoogleQuotaCache({ file, legacySnapshotsFile, now = Date.now } = 
         ...(item.refreshError ? { refreshError: item.refreshError } : {}),
         planName: cached?.planName || '',
         syncedAtMs: cached?.syncedAtMs ?? null,
-        groups: cached ? projectGroups(cached.groups, cached.syncedAtMs, nowMs, current) : [],
+        groups: cached ? projectGroups(cached.groups, cached.syncedAtMs, nowMs, !current && !identityMissing) : [],
       };
     });
     if (adoptedLegacy) {

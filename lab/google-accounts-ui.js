@@ -49,7 +49,7 @@ function googleAccountRow(email) {
     let label = '';
     if (account.current) label = '当前';
     else if (account.refreshing) label = '正在续期';
-    else if (account.needsRefresh && !account.refreshError) label = '待自动续期';
+    else if (account.needsRefresh && !account.refreshError) label = $('googleIdentityNotice').hidden ? '待自动续期' : '待续期';
     badge.textContent = label;
     badge.hidden = !label;
     select.hidden = account.current;
@@ -60,6 +60,7 @@ function googleAccountRow(email) {
 function renderGoogleAccounts(result) {
   $('googleSection').hidden = !result.supported;
   if (!result.supported) return;
+  $('googleIdentityNotice').hidden = !result.identityMissing;
   if (typeof result.importAvailable === 'boolean') googleImportAvailable = result.importAvailable;
   $('googleImportOpen').hidden = !googleImportAvailable;
   if (!googleImportAvailable) {
@@ -84,7 +85,7 @@ function renderGoogleAccounts(result) {
     view.update(account);
     if (list.children[index] !== view.row) list.insertBefore(view.row, list.children[index] || null);
   });
-  $('googleEmpty').hidden = googleAccounts.length > 0;
+  $('googleEmpty').hidden = googleAccounts.length > 0 || Boolean(result.identityMissing);
   updateControls();
 }
 async function refreshGoogleAccounts() {
@@ -182,7 +183,7 @@ $('googleBackupSubmit').onclick = () => runBusy('', async () => {
   const indexes = selectedBoxes.map(box => Number(box.value));
   $('status').textContent = '正在向 Google 验证账号…';
   const result = await api.googleBackupImport(text, indexes);
-  renderGoogleAccounts({ supported: true, accounts: result.accounts, importAvailable: result.importAvailable });
+  renderGoogleAccounts(result);
   const results = new Map(result.results.map(item => [item.index, item]));
   let imported = 0;
   let failed = 0;

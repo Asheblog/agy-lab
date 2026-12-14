@@ -29,7 +29,8 @@ function createDesktopGoogleQuota({
     if (!result?.supported) return { supported: false, accounts: [] };
     return {
       supported: true,
-      accounts: cache.mergeAccounts(result.accounts || []),
+      ...(result.identityMissing && { identityMissing: true }),
+      accounts: cache.mergeAccounts(result.accounts || [], undefined, { identityMissing: result.identityMissing }),
     };
   }
 
