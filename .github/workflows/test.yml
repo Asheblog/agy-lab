@@ -30,6 +30,9 @@ jobs:
           node-version: '22'
       - run: python -m unittest test_install_cli.WindowsEntryTest
         working-directory: test
+      - name: Test embedded renderer compression
+        run: python -m unittest test_renderer_patch
+        working-directory: test
 
   arm64:
     name: ARM64 on ${{ matrix.os }}
@@ -77,7 +80,7 @@ jobs:
         run: >-
           ${{ matrix.python }} -m unittest
           test_bundle_arm64 test_cli_arm64 test_installer test_installer_dependencies test_installer_node
-          test_platform_linux.LinuxSourceTest test_platform_windows.WindowsSourceTest
+          test_platform_linux.LinuxSourceTest test_platform_windows.WindowsSourceTest test_renderer_patch
           test_updater.ReleaseManifestAndUpdateBuildTest test_install_cli.CliInstallTest
       - name: Test Windows CLI entry point
         if: runner.os == 'Windows'

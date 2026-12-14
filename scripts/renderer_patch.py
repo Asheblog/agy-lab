@@ -5,6 +5,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import zlib
 from pathlib import Path
 
@@ -93,6 +94,42 @@ def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_s
     return patch_renderer(binary_path, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
 
 
+def _deflate(data, mem_level, boundaries=()):
+    compressor = zlib.compressobj(level=9, wbits=-15, memLevel=mem_level)
+    chunks = []
+    start = 0
+    for end in boundaries:
+        chunks.append(compressor.compress(data[start:end]))
+        chunks.append(compressor.flush(zlib.Z_BLOCK))
+        start = end
+    chunks.append(compressor.compress(data[start:]))
+    chunks.append(compressor.flush())
+    return b"".join(chunks)
+
+
+def _compression_options(data):
+    # Keep existing builds byte-for-byte identical when the original settings fit.
+    yield "memLevel=8", _deflate(data, 8)
+
+    # zlib-ng can overflow the fixed ZIP slot. Use smaller blocks and give long
+    # encoded assets their own Huffman tables without resetting the dictionary.
+    assets = re.finditer(rb"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{4096,}={0,2}", data)
+    boundaries = [pos for match in assets for pos in match.span() if 0 < pos < len(data)]
+    if boundaries:
+        yield "memLevel=7 (asset blocks)", _deflate(data, 7, boundaries)
+    yield "memLevel=7", _deflate(data, 7)
+
+
+def compress_renderer(data, capacity):
+    details = f"Python {sys.version.split()[0]}, zlib {zlib.ZLIB_RUNTIME_VERSION}, slot={capacity} bytes"
+    for settings, compressed in _compression_options(data):
+        details += f", {settings}: {len(compressed)} bytes"
+        if len(compressed) <= capacity:
+            print(f"Renderer ZIP: {details}")
+            return compressed
+    raise RuntimeError(f"Patched renderer no longer fits in the language server ({details})")
+
+
 def patch_renderer(binary_path, *, powertools_scope_bridge=False, local_gemini=False):
     """Patch the embedded renderer in place and return the patched source."""
     with Path(binary_path).open("r+b") as stream:
@@ -101,10 +138,7 @@ def patch_renderer(binary_path, *, powertools_scope_bridge=False, local_gemini=F
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
             patched = patch_source(source, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
             updated = patched.encode("utf-8")
-            compressor = zlib.compressobj(level=9, wbits=-15)
-            compressed = compressor.compress(updated) + compressor.flush()
-            if len(compressed) > size:
-                raise RuntimeError("Patched renderer no longer fits in the language server")
+            compressed = compress_renderer(updated, size)
             metadata = struct.pack("<III", zlib.crc32(updated), len(compressed), len(updated))
             binary[local + 14:local + 26] = metadata
             binary[central + 16:central + 28] = metadata
