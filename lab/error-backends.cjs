@@ -1,10 +1,12 @@
 'use strict';
 
+const { followSummaries } = require('./error-collector.cjs');
+
 const LANGUAGE_SERVICE = { typeName: 'exa.language_server_pb.LanguageServerService' };
 const READ_LIMIT_BYTES = 32 * 1024 * 1024;
 const STEP_TIMEOUT_MS = 10000;
 const active = new Map();
-let observer;
+const observers = new Set();
 let localPort = 0;
 let localToken;
 let localOrigin;
@@ -21,6 +23,7 @@ function createClient(baseUrl, csrfToken, httpClient) {
   });
   const summaries = method('JetboxSubscribeToSummaries', 'server_streaming');
   const steps = method('GetCascadeTrajectorySteps', 'unary');
+  const generators = method('GetCascadeTrajectoryGeneratorMetadata', 'unary');
   const transport = createTransport({
     baseUrl, httpClient, useBinaryFormat: false,
     readMaxBytes: READ_LIMIT_BYTES, writeMaxBytes: 4096, acceptCompression: [compressionGzip],
@@ -32,11 +35,17 @@ function createClient(baseUrl, csrfToken, httpClient) {
       const response = await transport.stream(summaries, signal, undefined, new Headers(header), request());
       for await (const summary of response.message) yield toJson(StructSchema, summary);
     },
-    async getTrajectorySteps({ cascadeId, stepOffset, signal }) {
+    async getTrajectorySteps({ cascadeId, stepOffset, signal, disableRehydration }) {
       const request = fromJson(StructSchema, {
         cascadeId, stepOffset, trajectoryVerbosity: 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+        ...(disableRehydration && { disableRehydration: true }),
       });
       const response = await transport.unary(steps, signal, STEP_TIMEOUT_MS, new Headers(header), request);
+      return toJson(StructSchema, response.message);
+    },
+    async getGeneratorMetadata({ cascadeId, generatorMetadataOffset, signal }) {
+      const request = fromJson(StructSchema, { cascadeId, generatorMetadataOffset, includeMessages: false });
+      const response = await transport.unary(generators, signal, STEP_TIMEOUT_MS, new Headers(header), request);
       return toJson(StructSchema, response.message);
     },
   };
@@ -49,7 +58,39 @@ function createBackend(createConnection, dispose) {
     dispose,
     subscribeSummaries: options => getClient().subscribeSummaries(options),
     getTrajectorySteps: options => getClient().getTrajectorySteps(options),
+    getGeneratorMetadata: options => getClient().getGeneratorMetadata(options),
   };
+}
+
+// One native SSH subscription feeds both collectors. A late listener needs a
+// fresh snapshot, so restart the stream instead of retaining private summaries.
+function shareSummaries(subscribeSummaries) {
+  const listeners = new Set();
+  let current;
+  let received = false;
+  function handleBatch(batch) {
+    received = true;
+    for (const listener of listeners) {
+      try { listener.handleBatch(batch); }
+      catch { listener.onError({ stage: 'summaries', code: 'INVALID_BATCH' }); }
+    }
+  }
+  function onError(error) {
+    for (const listener of listeners) listener.onError(error);
+  }
+  return listener => new Promise(resolve => {
+    listeners.add(listener);
+    listener.signal.addEventListener('abort', () => {
+      listeners.delete(listener);
+      if (!listeners.size) current.abort();
+      resolve();
+    }, { once: true });
+    if (current && !current.signal.aborted && !received) return;
+    current?.abort();
+    current = new AbortController();
+    received = false;
+    void followSummaries({ subscribeSummaries, signal: current.signal, handleBatch, onError });
+  });
 }
 
 function publish(id, backend) {
@@ -57,28 +98,30 @@ function publish(id, backend) {
   previous?.dispose();
   if (backend) active.set(id, backend);
   else active.delete(id);
-  observer?.(id, backend);
+  for (const observer of observers) observer(id, backend);
 }
 
 function watchErrorBackends(start) {
   const running = new Map();
-  observer = (id, backend) => {
+  const observer = (id, backend) => {
     const stop = running.get(id);
     running.delete(id);
     try {
       stop?.();
       if (backend) {
-        const { subscribeSummaries, getTrajectorySteps } = backend;
-        running.set(id, start({ id, subscribeSummaries, getTrajectorySteps }));
+        const { subscribeSummaries, getTrajectorySteps, getGeneratorMetadata, follow } = backend;
+        const stopBackend = start({ id, subscribeSummaries, getTrajectorySteps, getGeneratorMetadata, follow });
+        if (stopBackend) running.set(id, stopBackend);
       }
     } catch (error) {
       // This observer runs inside the host's language-server and SSH lifecycle hooks.
-      console.warn('[agy-lab] 无法初始化模型错误记录：', error.name);
+      console.warn('[agy-lab] 无法初始化语言服务记录：', error.name);
     }
   };
+  observers.add(observer);
   for (const [id, backend] of active) observer(id, backend);
   return () => {
-    observer = undefined;
+    observers.delete(observer);
     for (const stop of running.values()) stop();
     running.clear();
   };
@@ -148,6 +191,7 @@ function setSshErrorBackend(hostId, connection, discovery) {
   };
   const backend = createBackend(() => createClient(`http://127.0.0.1:${httpPort}`, csrfToken,
     request => remoteRequest(transport.fetch, request)), () => closedSignal.removeEventListener('abort', close));
+  backend.follow = shareSummaries(backend.subscribeSummaries);
   closedSignal.addEventListener('abort', close, { once: true });
   publish(id, backend);
 }

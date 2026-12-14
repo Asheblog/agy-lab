@@ -69,7 +69,29 @@ function updateTarget(watch, { trajectoryId, stepCount }) {
   watch.stepCount = stepCount;
 }
 
-function startErrorCollector({ subscribeSummaries, getTrajectorySteps, record, onError, now = Date.now }) {
+async function followSummaries({ subscribeSummaries, signal, handleBatch, onError }) {
+  let reconnectDelay = RECONNECT_MS;
+  while (!signal.aborted) {
+    try {
+      for await (const batch of await subscribeSummaries({ signal })) {
+        if (signal.aborted) break;
+        reconnectDelay = RECONNECT_MS;
+        handleBatch(batch);
+      }
+    } catch (error) {
+      if (!signal.aborted) notifyError(onError, 'summaries', error);
+    }
+    if (signal.aborted) return;
+    try {
+      await delay(reconnectDelay, undefined, { signal });
+      reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
+  }
+}
+
+function startErrorCollector({ subscribeSummaries, follow = followSummaries, getTrajectorySteps, record, onError, now = Date.now }) {
   const controller = new AbortController();
   const { signal } = controller;
   const queue = new Map();
@@ -148,26 +170,7 @@ function startErrorCollector({ subscribeSummaries, getTrajectorySteps, record, o
   }
 
   const done = (async () => {
-    let reconnectDelay = RECONNECT_MS;
-    while (!signal.aborted) {
-      try {
-        for await (const batch of await subscribeSummaries({ signal })) {
-          if (signal.aborted) break;
-          reconnectDelay = RECONNECT_MS;
-          handleBatch(batch);
-        }
-      } catch (error) {
-        if (!signal.aborted) notifyError(onError, 'summaries', error);
-      }
-      if (!signal.aborted) {
-        try {
-          await delay(reconnectDelay, undefined, { signal });
-          reconnectDelay = Math.min(reconnectDelay * 2, 30000);
-        } catch (error) {
-          if (!signal.aborted) throw error;
-        }
-      }
-    }
+    await follow({ subscribeSummaries, signal, handleBatch, onError });
     queue.clear();
     await Promise.all(active.values());
   })();
@@ -175,4 +178,4 @@ function startErrorCollector({ subscribeSummaries, getTrajectorySteps, record, o
   return { stop: () => controller.abort(), done };
 }
 
-module.exports = { startErrorCollector };
+module.exports = { startErrorCollector, followSummaries };

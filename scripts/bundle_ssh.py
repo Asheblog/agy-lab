@@ -77,6 +77,12 @@ def patch_remote_manager(remote):
             "            signInSuccessUrl: undefined,",
             "SSH sign-in success redirect",
         )
+        registered = "            (0, remoteWindowSecurity_1.hardenRemoteWindow)(created);\n"
+        source = replace_once(
+            source, registered,
+            registered + "            require('../lab/ssh-usage-display.cjs').registerMeter(created.webContents, hostId, allowedOrigin);\n",
+            "SSH usage display on the registered remote window",
+        )
         ready = "            this.onConnected(entry, sshSession);\n"
         return replace_once(
             source, ready,

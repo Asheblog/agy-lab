@@ -51,6 +51,17 @@ function countRequestTokens(requests) {
   };
 }
 
+// Keep the SSH window's one-way view free of model labels, IDs and history.
+export function sessionMeterStats(requests, modelIdentity) {
+  if (!requests.length) return null;
+  const { tps, mode } = analyzePureStreamSpeed(requests, { peakGroup: row => labSpeedModelKey(row, modelIdentity) });
+  const totals = countRequestTokens(requests);
+  return {
+    tps, mode, input: totals.inputTokens + totals.cacheReadTokens, output: totals.outputTokens,
+    count: totals.requestCount, cache: totals.cacheHitPercent,
+  };
+}
+
 function summarizeCost(requests, price) {
   let totalUsd = null, nativeUsd = null, externalUsd = null, pricedCalls = 0;
   for (const call of requests) {

@@ -134,6 +134,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
   }
 
   let stopHost = null;
+  let sshUsage;
   let preview = null;
   let quitRequested = false;
   let checkInFlight = false;
@@ -219,6 +220,11 @@ function enablePowertools(app, session, ipcMain, options = {}) {
         openUsage: async () => {},
       });
 
+    sshUsage = await require('./ssh-usage.cjs').startSshUsage(powertoolsDir, paths.dataDir, logStatus);
+    if (quitRequested) {
+      sshUsage.close();
+      return;
+    }
     const stop = startNativeIntegration({
       parseSessionData,
       dataDir: paths.dataDir,
@@ -226,6 +232,8 @@ function enablePowertools(app, session, ipcMain, options = {}) {
       env: isolatedEnv,
       labMode: true,
       labChatgptQuota,
+      settings: sshUsage.settings,
+      labSshUsage: sshUsage,
       listTargets: () => bridge.listTargets(),
       connect: url => bridge.connect(url),
       discover,
@@ -274,6 +282,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
 
   const startWhenReady = () => {
     void startHost().catch(error => {
+      sshUsage?.close();
       const msg = error?.message || String(error);
       logStatus(`failed to start: ${msg}`);
       console.error('[agy-lab] Powertools failed to start:', msg);
@@ -284,6 +293,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
 
   app.once('will-quit', () => {
     quitRequested = true;
+    sshUsage?.close();
     preview?.stop();
     const stop = stopHost;
     stopHost = null;

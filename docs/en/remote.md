@@ -33,6 +33,14 @@
 - **Token**: Because other users on the host can reach the forwarded port, each host gets a random token stored only in the remote language server's `HTTP_PROXY` env var (readable only by you and root, never in CLI args) and encrypted locally in `ssh-forwards.json`. Only Cloud Code requests with a valid token are accepted locally.
 - **Health Check**: Before launching a remote language server, the host runs a one-time `curl`/`wget` check verifying the port reaches this computer before enabling forwarding.
 
+### SSH usage
+
+With Powertools enabled, Lab reads usage reported by the remote language server over the existing SSH connection. No additional sign-in, remote script or model forwarding is required. Collection stops on disconnect and resumes on reconnect.
+
+- Open **Powertools → Overview** on the local desktop. Once remote records are available, the device filter offers all devices, this computer and SSH. SSH combines all remote hosts. Select all accounts to include remote requests, which are not attributed to the local Google login.
+- Click the speed or usage button beside the SSH composer to see input and output tokens, cache hits and speed for the current conversation. Values refresh as generation records arrive. Disable **Speed & statistics** to hide the button.
+- Lab keeps about 20,000 records from the last 30 days on this computer and prioritizes up to 4,096 recent conversations per host per batch. The usage store excludes raw conversation identifiers, message text, credentials and request headers. Unreported usage cannot be reconstructed.
+
 ### Known Limitations
 
 - **~225 MB initial upload**: Lab always uploads its patched language server from your computer (never downloads the original on the host); subsequent connections reuse the same patch version.
@@ -41,4 +49,4 @@
 - **Aliases to older servers**: If a server lacks the forwarding marker, Lab warns it cannot confirm the forward. Connect once via the original address so aliases can share it, or stop the remote server and reconnect.
 - **Port conflicts**: If held by a pre-sleep session, the new server uses Google models only until restarted after the old session ends. If held by another user's process, Lab assigns a new port and token and warns you; running servers cannot call models until restarted.
 - **Agent commands inherit `HTTP_PROXY`**: `curl`, `wget`, and `apt` ignore uppercase `HTTP_PROXY`, while Go and Python requests to external plain `http://` URLs are refused (`https://` and localhost work)—unset `HTTP_PROXY` when needed. Such commands already run as your user and can read the token.
-- **Other**: `ANTIGRAVITY_SSH_LS_VERSION` and `ANTIGRAVITY_SSH_LS_REMOTE_PATH` are ignored; remote windows may not show the Chinese UI; the usage plugin cannot read remote host data.
+- **Other**: `ANTIGRAVITY_SSH_LS_VERSION` and `ANTIGRAVITY_SSH_LS_REMOTE_PATH` are ignored; remote windows may not show the Chinese UI.

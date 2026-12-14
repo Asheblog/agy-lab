@@ -180,7 +180,7 @@ git clone --branch v2.20.3 https://github.com/WhiteBr1ck/agy-powertools.git /pat
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 
-- **Lab 安全与隔离适配**：构建期改为无 CDP 调试端口的内建 Electron IPC 桥接，仅作用于默认会话主界面（不影响内置浏览器标签页），数据严格隔离在 Lab 目录，不读写原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。停用上游多账号切换、免 TUN 重启、独立启动器/自更新、原版 CLI 与外部 ACP 采集、SSH/多设备用量同步、外部子智能体 MCP 及伴生插件。内置更新自动保留 Powertools 变体。
+- **Lab 安全与隔离适配**：构建期改为无 CDP 调试端口的内建 Electron IPC 桥接，仅作用于默认会话主界面（不影响内置浏览器标签页），数据严格隔离在 Lab 目录，不读写原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。停用上游多账号切换、免 TUN 重启、独立启动器/自更新、原版 CLI 与外部 ACP 采集、上游 SSH/多设备同步、外部子智能体 MCP 及伴生插件。Lab 通过已连接的远端语言服务获取 [SSH 用量](remote.md#ssh-用量统计)。内置更新自动保留 Powertools 变体。
 - **「实验与风险」默认关闭项**：阶段汇报、并行检索、上下文目标、后台刷新及手动强制刷新 Google 额度、自动允许权限审批、子智能体会话的 side question 分支回退、本地 HTML 预览、联网翻译（思维过程、活动摘要、侧栏标题）与 AI 辅助、本地安全检查用量、WebDAV 同步均默认关闭，需逐项手动开启（本地界面翻译不受影响）。自定义 AI 供应商与 WebDAV 凭据经系统安全存储加密，仅在主进程使用。
 - **用量、速度表与圆环**：**概览**按 Google 订阅、ChatGPT 订阅和外接模型分别统计用量（当周配额视图默认展示 Google 订阅）；**账号与模型**仅展示各已保存 Google 账号上次活跃时的快照，不后台刷新非当前账号。点输入框旁速度表可按模型查看生成速度与缓存复用，子智能体汇总与上下文在「全部」查看；外接模型运行时区分准备工具、思考与生成。无需另装侧边面板；发送按钮旁的原生上下文与配额圆环默认开启（已手动关闭会保留）。
 - **费用估算（Powertools → 价格）**：可选 **正式标准价** 或 **含 API 优惠**，按 Standard / Fast / Ultra Fast 匹配内置费率；支持 **编辑价格** / **添加模型**（美元／百万 token，缓存读写价可选，手动价优先）及 **恢复默认**。仅作费用估算，不影响连接、额度或账单。

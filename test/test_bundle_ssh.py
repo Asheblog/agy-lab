@@ -73,6 +73,7 @@ class SshSignInPatchTest(unittest.TestCase):
         native = """            createTransport: (socksPort) => (0, transport_1.openTransport)(entry.hostId, socksPort),
             signInSuccessUrl: (0, signInReturn_1.authSuccessUrl)((0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName())),
             this.onConnected(entry, sshSession);
+            (0, remoteWindowSecurity_1.hardenRemoteWindow)(created);
 """
         with tempfile.TemporaryDirectory() as temporary:
             remote = Path(temporary)
@@ -84,6 +85,7 @@ class SshSignInPatchTest(unittest.TestCase):
         self.assertNotIn("signInReturn_1.authSuccessUrl", patched)
         self.assertIn("labHostId: entry.hostId,", patched)
         self.assertIn("setSshErrorBackend(entry.hostId, conn, sshSession.discovery)", patched)
+        self.assertIn("registerMeter(created.webContents, hostId, allowedOrigin)", patched)
 
     def test_remote_server_exports_no_deep_link_success_app(self):
         native = "\n".join(

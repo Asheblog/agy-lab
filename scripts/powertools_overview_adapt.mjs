@@ -3,6 +3,12 @@
 import path from 'node:path';
 
 function patchOverviewPanels(src, replaceOnce) {
+  // A remote call belongs to no known local login. Keep explicit choices but
+  // don't automatically filter these rows away when an account is active.
+  src = replaceOnce(src,
+    'const autoAccountFilter=(!isRemoteSsh&&!defaultAllAccounts&&showAccountFilter&&hasActiveRows&&activeEmail)',
+    "const autoAccountFilter=(!isRemoteSsh&&!defaultAllAccounts&&showAccountFilter&&hasActiveRows&&activeEmail&&!dashboard?.devices?.some(d=>d.kind==='ssh'))",
+    'include SSH usage unless an account was explicitly selected');
   src = replaceOnce(
     src,
     `      const baseScopedRequests=useMemo(()=>!dashboard||(effectiveAccountFilter==='all'&&effectiveDeviceFilter==='all')?allRequests:allRequests.filter(r=>{
@@ -136,5 +142,17 @@ function patchOverviewPanels(src, replaceOnce) {
 }
 
 export async function adaptOverviewSources(libDir, { patchFile, replaceOnce }) {
+  // Only the dashboard gets SSH usage. Keep it out of local quota estimates,
+  // account attribution, sync, and network-facing services.
+  await patchFile(path.join(libDir, 'native-host.mjs'), source => {
+    let src = replaceOnce(source, 'labChatgptQuota = null,', 'labChatgptQuota = null, labSshUsage = null,',
+      'native-host.mjs SSH usage source');
+    src = replaceOnce(src, '          const data = sshHost\n', '          const baseUsage = sshHost\n',
+      'native-host.mjs local dashboard source');
+    return replaceOnce(src, '          const safetyDevice = data.localDevice || null;',
+      `          const data = labMode && !sshHost && !isSshWindow() && labSshUsage
+            ? labSshUsage.dashboard(baseUsage) : baseUsage;
+          const safetyDevice = data.localDevice || null;`, 'native-host.mjs combine SSH dashboard');
+  });
   await patchFile(path.join(libDir, 'native-panels.js'), source => patchOverviewPanels(source, replaceOnce));
 }
