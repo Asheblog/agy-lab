@@ -4,8 +4,8 @@
 // from the inner Gemini-format body only: the Cloud Code wrapper (project, labels, user agent)
 // and every incoming header are dropped, and the provider is called with its own credential.
 const { createHash } = require('node:crypto');
-const { once } = require('node:events');
 const { performance } = require('node:perf_hooks');
+const { createNativeStream, writeError } = require('./native-stream.cjs');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
@@ -20,15 +20,6 @@ const { normalizeBaseUrl } = require('./provider-wire.cjs');
 const MAX_HOST_STREAM_RETRIES = 2;
 const HOST_RETRY_WINDOW_MS = 120_000;
 const MAX_TRACKED_RETRY_KEYS = 256;
-
-function errorBody(status, message, grpcStatus = 'FAILED_PRECONDITION') {
-  return JSON.stringify({ error: { code: status, message, status: grpcStatus } });
-}
-
-function writeError(response, status, message) {
-  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
-  response.end(errorBody(status, message));
-}
 
 // Public slots can outlive an account or endpoint change. Scope private state to
 // the resolved provider while keeping subscription state stable across token refreshes.
@@ -61,11 +52,10 @@ function addReportedUsage(result, usage) {
   }
 }
 
-async function generateWithOfferedTools(generate, options, offered, forward, result) {
+async function generateWithOfferedTools(generate, options, offered, stream, result) {
   // Each correction replays the conversation and can consume subscription quota.
   const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
   let request = options.request;
-  let forwarded = false;
   for (;;) {
     options.signal.throwIfAborted();
     let reply = screenReply(offered);
@@ -82,7 +72,7 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
     try {
       const outcome = await generate({
         ...options, request,
-        canRetryStream: () => !forwarded,
+        canRetryStream: stream.canRetryStream,
         onPost: () => {
           flushAttemptUsage();
           result.postAttempts++;
@@ -101,8 +91,7 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
         onChunk: async chunk => {
           const screened = reply.screen(chunk);
           if (!screened) return;
-          forwarded = true;
-          await forward(screened);
+          await stream.forward(screened);
         },
       });
       if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
@@ -246,30 +235,10 @@ function createNativeRoute({
       generations: 0, postAttempts: 0, usageReports: 0,
       cacheUsage: { promptTokens: 0, cachedTokens: 0 },
     };
-    let terminalForwarded = false;
-    async function forward(chunk) {
-      for (const candidate of chunk.candidates || []) {
-        const parts = candidate.content?.parts || [];
-        await signatureContext.conceal(parts);
-        if (geminiRest) {
-          for (const part of parts) {
-            if (part.thoughtSignature) part.thoughtSignature = Buffer.from(part.thoughtSignature).toString('base64');
-          }
-        }
-      }
-      controller.signal.throwIfAborted();
-      if (!response.headersSent) {
-        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
-      }
-      terminalForwarded ||= Boolean(chunk.candidates?.some(candidate => candidate.finishReason));
-      const payload = geminiRest ? chunk : { response: chunk };
-      if (!response.write(`data: ${JSON.stringify(payload)}\r\n\r\n`)) {
-        await once(response, 'drain', { signal: controller.signal });
-      }
-    }
     const startedAt = performance.now();
     const conversationId = activity && extractConversationId(envelope);
     const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: declaredToolNames(original) });
+    const stream = createNativeStream(response, { geminiRest, signatureContext, signal: controller.signal });
     let responseHeaders;
     let limitHit = false;
     try {
@@ -277,7 +246,7 @@ function createNativeRoute({
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
         signal: controller.signal, cache, onPhase: liveActivity?.update,
         onResponseHeaders: headers => { responseHeaders = headers; },
-      }, offered, forward, result);
+      }, offered, stream, result);
       response.end();
       if (hostStreamRetries.size) hostStreamRetries.delete(retryFingerprint());
     } catch (error) {
@@ -288,18 +257,16 @@ function createNativeRoute({
       }
       result.failed = true;
       const message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
-      if (!response.headersSent) writeError(response, 400, message);
-      else {
-        // HTTP 200 is already committed. Send a bounded retry hint, never reset the socket.
-        const retryable = !terminalForwarded && error?.transientStreamFailure === true && allowHostStreamRetry(retryFingerprint());
-        if (retryable) result.hostRetryHint = true;
-        const status = retryable ? 503 : 400;
-        const grpcStatus = retryable ? 'UNAVAILABLE' : 'FAILED_PRECONDITION';
-        // Cloud Code reads its JSON error block outside the SSE data field.
-        const prefix = geminiRest ? 'data: ' : '';
-        response.end(prefix + errorBody(status, message, grpcStatus) + '\r\n\r\n');
-      }
+      const retryable = stream.canSuggestHostRetry() && error?.transientStreamFailure === true
+        && allowHostStreamRetry(retryFingerprint());
+      if (retryable) result.hostRetryHint = true;
+      writeError(response, retryable ? 503 : 400, message, geminiRest);
     } finally {
+      const keepalives = stream.close();
+      if (keepalives) result.hostKeepalives = keepalives;
+      if (keepalives || result.cancelled || result.transportFailures) {
+        result.durationMs = Math.round(performance.now() - startedAt);
+      }
       liveActivity?.end();
       const connectFailures = result.transportFailures?.filter(failure => failure.stage === 'connect').length ?? 0;
       const mightHaveSent = result.postAttempts > connectFailures;
@@ -315,7 +282,6 @@ function createNativeRoute({
           });
         } catch { /* Quota recording must never disrupt model traffic. */ }
       }
-      if (result.transportFailures) result.durationMs = Math.round(performance.now() - startedAt);
     }
     return result;
   }

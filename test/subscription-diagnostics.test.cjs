@@ -42,6 +42,7 @@ test('desktop retains subscription counters across restarts without copying user
       requestType: 'private-type', stabilityResetReason: 'private-reason', reasoningEffort: 'private-effort',
       postAttempts: 3, generations: 1, usageReports: 2, sessionSingleTool: true, systemUpdateBytes: count,
       usage: { promptTokenCount: count }, hostRetryHint: true, recoveredTerminal: true,
+      hostKeepalives: 5, durationMs: 305_000,
       transportFailures: [
         { attempt: 1, stage: 'connect', retry: 'connect', address: 'private-address' },
         { attempt: 2, stage: 'response_stream', retry: 'empty_output', code: 'private-code' },
@@ -56,6 +57,8 @@ test('desktop retains subscription counters across restarts without copying user
   assert.equal(rows[0].recoveredTerminal, true);
   assert.equal(rows[0].sessionSingleTool, true);
   assert.equal(rows[0].hostRetryHint, true);
+  assert.equal(rows[0].hostKeepalives, 5);
+  assert.equal(rows[0].durationMs, 305_000);
   assert.equal(rows[0].systemUpdateBytes, rows[0].promptTokens);
   assert.deepEqual(rows[0].failures.map(f => f.retry), ['connect', 'empty_output']);
   assert.deepEqual(rows[0].attemptUsage.map(u => u.attempt), [2, 3]);

@@ -198,7 +198,7 @@ class Inventory {
     model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns,
     contentsCount, matchedPrefixCount, stabilityResetReason, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
     generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled,
-    durationMs, transportFailures, subscription, systemUpdateBytes, sessionSingleTool,
+    durationMs, hostKeepalives, transportFailures, subscription, systemUpdateBytes, sessionSingleTool,
     attemptUsage, recoveredTerminal, recoveredToolCalls, hostRetryHint,
   }) {
     const { entry } = this.entry('POST', url);
@@ -229,7 +229,9 @@ class Inventory {
       outputTokens: usage?.outputTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
       requestedServiceTier, serviceTier, failed, cancelled,
       ...(unofferedCalls ? { unofferedCalls } : {}),
-      ...(transportFailures?.length ? { durationMs, transportFailures } : {}),
+      ...(durationMs !== undefined && { durationMs }),
+      ...(hostKeepalives && { hostKeepalives }),
+      ...(transportFailures?.length && { transportFailures }),
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);
     this.logCall(url, call, shape);

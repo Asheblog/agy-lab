@@ -10,7 +10,7 @@ const FILE_BYTES = 2 * 1024 * 1024;
 const LOG_NAME = /^(\d{4}-\d{2}-\d{2})(?:\.1)?\.jsonl$/;
 const TOKEN_FIELDS = ['promptTokens', 'cachedTokens', 'outputTokens', 'reasoningTokens'];
 const COUNTS = [
-  'generations', 'postAttempts', 'usageReports', 'unofferedCalls', 'recoveredToolCalls',
+  'generations', 'postAttempts', 'usageReports', 'unofferedCalls', 'recoveredToolCalls', 'hostKeepalives', 'durationMs',
   'contentsCount', 'matchedPrefixCount', 'systemUpdateBytes', 'unreportedPromptTokens', ...TOKEN_FIELDS,
 ];
 const FLAGS = ['cancelled', 'failed', 'sessionSingleTool', 'recoveredTerminal', 'hostRetryHint'];
