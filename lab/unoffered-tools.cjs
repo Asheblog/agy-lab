@@ -1,9 +1,7 @@
 'use strict';
 
-// Providers other than OpenAI have no `allowed_tools`, so a request with the stable tool list
-// lets the model call a tool AGY did not offer at this step. Such a call never reaches the
-// language server: Lab answers it with an error and asks the model to continue, within the
-// same generation request.
+// Screen tool calls against this step even when the provider enforces its own tool list.
+// Only the stable tool list's existing correction path can ask the model to continue.
 
 const { signatureFor, signatureFrom } = require('./responses-output.cjs');
 
@@ -13,11 +11,11 @@ function unavailableResult(part) {
 }
 
 // Preserves reasoning/message prefixes from dropped leading calls on the next kept call.
-function filterOfferedParts(parts, offered) {
+function filterOfferedParts(parts, permits) {
   const kept = [];
   let pendingPrefix = [];
   for (const part of parts) {
-    if (part.functionCall && !offered.has(part.functionCall.name)) {
+    if (part.functionCall && !permits(part.functionCall.name)) {
       const metadata = signatureFrom(part.thoughtSignature);
       if (metadata?.prefix.length) pendingPrefix.push(...metadata.prefix);
       continue;
@@ -35,8 +33,22 @@ function filterOfferedParts(parts, offered) {
   return kept;
 }
 
+// Count only these known calls. The proxy can observe its own decision, not
+// the native hook's state or whether the host actually ran an accepted call.
+function countPhaseTool(counts, name, allowed) {
+  let key;
+  if (name === 'enter_plan_mode') key = allowed ? 'enter' : 'blockedEnter';
+  else if (name === 'exit_plan_mode') key = allowed ? 'exit' : 'blockedExit';
+  else if (name === 'edit_file') key = allowed ? 'edit' : 'blockedEdit';
+  else return;
+  counts[key] = (counts[key] ?? 0) + 1;
+}
+
 // Screens one reply stream. `screen` returns the chunk to forward, or undefined to hold it.
-function screenReply(offered) {
+function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools } = {}) {
+  // Some native requests omit the tool table. Preserve that legacy behavior
+  // for ordinary tools, but a phase transition always needs an explicit offer.
+  const permits = name => allowed ? allowed.has(name) : name !== 'enter_plan_mode' && name !== 'exit_plan_mode';
   const said = [];
   const rejected = [];
   let dropped = 0;
@@ -45,15 +57,27 @@ function screenReply(offered) {
     get dropped() { return dropped; },
     screen(chunk) {
       const candidate = chunk.candidates?.[0];
-      if (!offered || !candidate) return chunk;
+      if (!candidate) return chunk;
       const parts = candidate.content?.parts || [];
-      const unoffered = parts.filter(part => part.functionCall && !offered.has(part.functionCall.name));
+      const unoffered = parts.filter(({ functionCall }) => {
+        if (!functionCall) return false;
+        const accepted = permits(functionCall.name);
+        if (phaseTools) countPhaseTool(phaseTools, functionCall.name, accepted);
+        return !accepted;
+      });
+      if (!mayCorrect && !unoffered.length) return chunk;
       const kept = parts.filter(part => !unoffered.includes(part));
       if (!unoffered.length || kept.some(part => part.functionCall)) {
-        said.push(...structuredClone(kept.filter(part => !part.functionCall)));
+        if (mayCorrect) said.push(...structuredClone(kept.filter(part => !part.functionCall)));
         if (!unoffered.length) return chunk;
         dropped += unoffered.length;
-        return { ...chunk, candidates: [{ ...candidate, content: { ...candidate.content, parts: filterOfferedParts(parts, offered) } }] };
+        return { ...chunk, candidates: [{ ...candidate, content: { ...candidate.content, parts: filterOfferedParts(parts, permits) } }] };
+      }
+      // A call invented by a provider with no cached superset to correct
+      // must not trigger a new billable generation or reach a native hook.
+      if (!mayCorrect) {
+        dropped += unoffered.length;
+        throw new Error('模型只返回了本轮未提供的工具，已停止执行。');
       }
       // Only unoffered calls: the reply goes on after Lab's answer, so its finish is held.
       said.push(...structuredClone(kept));

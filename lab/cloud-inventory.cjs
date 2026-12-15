@@ -199,7 +199,7 @@ class Inventory {
     contentsCount, matchedPrefixCount, stabilityResetReason, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
     generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled,
     durationMs, hostKeepalives, transportFailures, subscription, systemUpdateBytes, sessionSingleTool,
-    attemptUsage, recoveredTerminal, recoveredToolCalls, hostRetryHint,
+    attemptUsage, recoveredTerminal, recoveredToolCalls, hostRetryHint, phaseTools,
   }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
@@ -229,6 +229,7 @@ class Inventory {
       outputTokens: usage?.outputTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
       requestedServiceTier, serviceTier, failed, cancelled,
       ...(unofferedCalls ? { unofferedCalls } : {}),
+      ...(phaseTools && { phaseTools }),
       ...(durationMs !== undefined && { durationMs }),
       ...(hostKeepalives && { hostKeepalives }),
       ...(transportFailures?.length && { transportFailures }),
