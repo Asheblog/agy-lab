@@ -327,7 +327,7 @@ def build(
             server, "win32", arch, version, powertools_scope_bridge=powertools_project is not None,
         )
         if zh_project is not None:
-            bundle_chinese(zh_project, renderer_source, scratch, app_root)
+            bundle_chinese(zh_project, renderer_source, scratch, app_root, server=server)
         if powertools_project is not None:
             bundle_powertools(powertools_project, renderer_source, scratch, app_root)
             patch_preload_powertools(app_root)

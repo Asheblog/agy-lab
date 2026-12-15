@@ -167,7 +167,7 @@ def build(source, archive, checksums, output, zh_project=None, ssh=True, powerto
                                                 powertools_scope_bridge=powertools_project is not None))
         write_linux_server_metadata(servers, app_root)
         if zh_project is not None:
-            bundle_chinese(zh_project, renderer_source, scratch, app_root)
+            bundle_chinese(zh_project, renderer_source, scratch, app_root, server=server)
         if powertools_project is not None:
             bundle_powertools(powertools_project, renderer_source, scratch, app_root)
             patch_preload_powertools(app_root)

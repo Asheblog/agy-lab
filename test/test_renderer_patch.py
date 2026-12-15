@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
+import bundle_base  # noqa: E402
 import renderer_patch  # noqa: E402
 
 
@@ -28,15 +29,55 @@ class RendererPatchTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.server = Path(directory.name) / "language_server.exe"
 
-    def embed(self, source, level=0):
+    def embed(self, source, level=0, catalog=None):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
             bundle.writestr("style.css", "body {}")
+            if catalog is not None:
+                bundle.writestr("i18n/en.json", catalog)
             bundle.writestr("main.js", source, compresslevel=level)
             bundle.writestr("other.js", "const other = 1;")
         binary = b"prefix" + archive.getvalue() + b"suffix"
         self.server.write_bytes(binary)
         return binary
+
+    def test_chinese_bundle_checks_patched_script_with_its_own_catalog(self):
+        root = self.server.parent
+        (root / "dist/lab").mkdir(parents=True)
+        src = root / "src"
+        src.mkdir()
+        (src / "ui-compatibility.mjs").write_text("""
+            export function checkUiCompatibility(source, catalog) {
+              const compatible = source === 'legacy' ? catalog === null
+                : source === 'chrome.i18n.getMessage("123")' && catalog?.['123']?.message === 'Settings';
+              return { compatible, missing: ['locale-catalog'] };
+            }
+        """, encoding="utf-8")
+        (src / "app-page.mjs").write_text("export function isAppPath() { return true; }", encoding="utf-8")
+        (src / "runtime-script.mjs").write_text(
+            "export function createRuntimeScript() { return 'translateLab();'; }", encoding="utf-8")
+        output = root / "dist/lab/zh-runtime.js"
+        bundle_base.bundle_chinese(root, "legacy", root, root, server=self.server)
+        self.assertFalse((root / "renderer-en.json").exists())
+        self.assertTrue(output.is_file())
+
+        source = 'chrome.i18n.getMessage("123")'
+        self.embed(source, catalog='{"123":{"message":"Settings"}}')
+        # A later ZIP in the executable must not supply the renderer's catalog.
+        with self.server.open("ab") as stream, zipfile.ZipFile(stream, "w") as unrelated:
+            unrelated.writestr("i18n/en.json", '{"123":{"message":"Wrong"}}')
+        bundle_base.bundle_chinese(root, source, root, root, server=self.server)
+        runtime = output.read_text(encoding="utf-8")
+        self.assertIn("translateLab();", runtime)
+        self.assertNotIn("Settings", runtime)
+
+    def test_chinese_bundle_rejects_missing_catalog_before_generating_runtime(self):
+        source = 'chrome.i18n.getMessage("123")'
+        self.embed(source)
+        root = self.server.parent
+        with self.assertRaisesRegex(RuntimeError, "i18n/en.json"):
+            bundle_base.bundle_chinese(root, source, root, root, server=self.server)
+        self.assertFalse((root / "dist/lab/zh-runtime.js").exists())
 
     def test_mixed_bundle_fits_without_moving_other_entries(self):
         before = self.embed(" " * 10000)

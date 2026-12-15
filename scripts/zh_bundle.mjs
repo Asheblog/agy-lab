@@ -1,12 +1,12 @@
 // Build the Chinese UI script for the Lab copy from an antigravity-zh checkout.
-// Usage: node zh_bundle.mjs <zh-project> <renderer-main.js> <output.js>
+// Usage: node zh_bundle.mjs <zh-project> <renderer-main.js> <output.js> [renderer-en.json]
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [project, rendererFile, outputFile] = process.argv.slice(2);
+const [project, rendererFile, outputFile, catalogFile] = process.argv.slice(2);
 if (!project || !rendererFile || !outputFile) {
-  throw new Error('Usage: zh_bundle.mjs <zh-project> <renderer-main.js> <output.js>');
+  throw new Error('Usage: zh_bundle.mjs <zh-project> <renderer-main.js> <output.js> [renderer-en.json]');
 }
 const load = file => import(pathToFileURL(path.join(project, file)).href);
 const { checkUiCompatibility } = await load('src/ui-compatibility.mjs');
@@ -14,7 +14,8 @@ const { createRuntimeScript } = await load('src/runtime-script.mjs');
 const { isAppPath } = await load('src/app-page.mjs');
 
 // The localization project's content-protection rules decide whether this renderer is safe to translate.
-const result = checkUiCompatibility(await readFile(rendererFile, 'utf8'));
+const catalog = catalogFile ? JSON.parse(await readFile(catalogFile, 'utf8')) : null;
+const result = checkUiCompatibility(await readFile(rendererFile, 'utf8'), catalog);
 if (!result.compatible) {
   throw new Error(`Renderer is not compatible with the Chinese UI: ${result.missing.join(', ')}`);
 }

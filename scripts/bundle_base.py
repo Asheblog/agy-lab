@@ -110,11 +110,17 @@ def find_node():
     return node
 
 
-def bundle_chinese(project, renderer_source, scratch, app_root):
+def bundle_chinese(project, renderer_source, scratch, app_root, *, server):
     renderer = scratch / "renderer-main.js"
     renderer.write_text(renderer_source, encoding="utf-8")
     output = app_root / "dist" / "lab" / "zh-runtime.js"
-    run(find_node(), PROJECT_ROOT / "scripts" / "zh_bundle.mjs", project, renderer, output)
+    args = [find_node(), PROJECT_ROOT / "scripts" / "zh_bundle.mjs", project, renderer, output]
+    if "chrome.i18n.getMessage(" in renderer_source:
+        from renderer_patch import read_renderer_catalog
+        catalog = scratch / "renderer-en.json"
+        catalog.write_bytes(read_renderer_catalog(server))
+        args.append(catalog)
+    run(*args)
     if not output.is_file():
         raise RuntimeError(f"中文界面打包未生成预期产物：{output}")
 
