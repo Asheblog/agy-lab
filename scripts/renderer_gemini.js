@@ -6,6 +6,8 @@ async function agyLabGeminiStatus(status, create, proto, service) {
         !window.__agyLabBridge?.invoke) return status;
     try {
         const planners = await agyLabLocalPlannerModels(service, config.clientModelConfigs);
+        const coordinator = agyLabCoordinatorValue(status.remoteCascadeModelConfigOverride);
+        if (Number.isSafeInteger(coordinator)) planners.push({model: coordinator});
         const lab = await window.__agyLabBridge.invoke('gemini-external-models', planners);
         return agyLabAppendGeminiModels(status, lab, create, proto);
     } catch (error) {
@@ -39,12 +41,19 @@ async function agyLabLocalPlannerModels(service, options) {
     return planners;
 }
 
-function agyLabKeyRow(config, remote, fallback, create, proto) {
-    const isRow = item => /^gemini-pro-(?:coordinator$|orchestrator(?:-|$))/.test(item.modelId);
-    if (config.clientModelConfigs.some(item => isRow(item) || item.label === 'Orchestrator')) return;
+function agyLabIsCoordinator(item) {
+    return /^gemini-pro-(?:coordinator$|orchestrator(?:-|$))/.test(item.modelId);
+}
+
+function agyLabCoordinatorValue(remote) {
     const original = remote?.clientModelConfigs?.find(item =>
-        isRow(item) && !item.disabled && item.modelOrAlias?.choice?.case === 'model');
-    const value = original?.modelOrAlias.choice.value ?? proto.Model[fallback.model?.replace(/^MODEL_/, '')];
+        agyLabIsCoordinator(item) && !item.disabled && item.modelOrAlias?.choice?.case === 'model');
+    return original?.modelOrAlias.choice.value;
+}
+
+function agyLabKeyRow(config, remote, fallback, create, proto) {
+    if (config.clientModelConfigs.some(item => agyLabIsCoordinator(item) || item.label === 'Orchestrator')) return;
+    const value = agyLabCoordinatorValue(remote) ?? proto.Model[fallback.model?.replace(/^MODEL_/, '')];
     if (!value || config.clientModelConfigs.some(item => item.modelOrAlias?.choice?.value === value)) return;
     // The coordinator asks the cloud to select roles. Local keys require an explicit pair.
     return create(proto.ClientModelConfigSchema, {

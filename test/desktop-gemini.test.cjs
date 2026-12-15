@@ -153,6 +153,34 @@ test('local Gemini keeps native slots free even for disabled models or missing p
   assert.deepEqual(gemini.models(), result);
 });
 
+test('Gemini key mode reserves unnamed native choices and the reused Orchestrator enum before assigning Lab models', async () => {
+  const { gemini } = setup();
+  const source = ['orchestrator_picks.js', 'renderer_gemini.js']
+    .map(file => fs.readFileSync(path.join(__dirname, '../scripts', file), 'utf8')).join('\n');
+  const bridge = { invoke: async (_command, planners) => gemini.models(planners) };
+  const merge = vm.runInNewContext(source + '\nagyLabGeminiStatus', { window: { __agyLabBridge: bridge } });
+  const choice = value => ({ choice: { case: 'model', value } });
+  const native = [
+    { modelId: '', label: 'Gemini', modelOrAlias: choice(2200) },
+    { modelId: 'other', label: 'Other', modelOrAlias: choice(2199), disabled: true },
+  ];
+  const remote = { modelId: 'gemini-pro-coordinator', modelOrAlias: choice(2201) };
+  const proto = { Model: { GOOGLE_GEMINI_INTERNAL_BYOM: 326 } };
+  for (let i = 1190; i < 1210; i++) proto.Model['PLACEHOLDER_M' + i] = i + 1000;
+  const result = await merge({
+    isUsingLocalGeminiApiKey: true,
+    cascadeModelConfigData: { clientModelConfigs: native, clientModelSorts: [] },
+    remoteCascadeModelConfigOverride: { clientModelConfigs: [remote] },
+  }, (_, value) => ({ ...value }), proto);
+  const all = result.cascadeModelConfigData.clientModelConfigs;
+  const assigned = id => all.find(entry => entry.modelId === id)?.modelOrAlias.choice.value;
+  assert.equal(assigned('gemini-pro-orchestrator-lab'), 2201);
+  assert.equal(assigned('agy-ext-abc-medium'), 2202);
+  assert.equal(assigned('agy-ext-abc-high'), 2203);
+  assert.equal(assigned('agy-ext--exec-abc-medium'), 2198);
+  assert.equal(new Set(all.map(item => item.modelOrAlias.choice.value)).size, all.length);
+});
+
 test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Code or an external provider', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-key-test-'));
   const inventoryFile = path.join(dir, 'inventory.json');
