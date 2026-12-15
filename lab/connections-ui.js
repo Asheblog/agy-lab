@@ -347,10 +347,13 @@ async function renderConnections() {
     name.textContent = row.label ?? row.model;
     address.textContent = row.authType === 'siwc' ? `ChatGPT 订阅 · ${row.baseUrl}` : row.baseUrl;
     title.append(name, address);
-    if (row.skippedModels?.length) {
+    if (row.skippedLevels) {
+      const { regular, execution } = row.skippedLevels;
       const warning = document.createElement('div');
       warning.className = 'slot-warning';
-      warning.textContent = '目录已满，本次未加载：' + row.skippedModels.join('、');
+      warning.textContent = '模型目录已满。' +
+        (regular ? `${regular} 个档位未加载。` : '') +
+        (execution ? `${execution} 个档位的部分编排执行上下文不可用。` : '');
       title.append(warning);
     }
     const add = button('获取模型', () => useSavedSource(row));

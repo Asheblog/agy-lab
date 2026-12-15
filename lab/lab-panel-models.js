@@ -366,6 +366,14 @@
       return el('details', { className: 'agy-lab-efforts' }, summary, pop);
     }
 
+    function catalogueWarning({ regular, execution }) {
+      const message = [txt('模型目录已满。', 'Model catalog full.')];
+      if (regular) message.push(txt(`${regular} 个档位未加载。`, `Could not load ${regular} model variant${regular === 1 ? '' : 's'}.`));
+      if (execution) message.push(txt(`${execution} 个档位的部分编排执行上下文不可用。`,
+        `Some execution contexts are unavailable for ${execution} variant${execution === 1 ? '' : 's'}.`));
+      return el('div', { className: 'agy-lab-error-text' }, message.join(txt('', ' ')));
+    }
+
     async function renderConnections() {
       if (destroyed) return;
       const rows = (await api.list()).filter(matchesScope);
@@ -396,7 +404,7 @@
             el('div', { className: 'agy-lab-grow' },
               el('div', { className: 'agy-lab-name' }, row.label ?? row.model),
               !subscriptionOnly && el('div', { className: 'agy-lab-sub' }, row.authType === 'siwc' ? `ChatGPT 订阅 · ${row.baseUrl}` : row.baseUrl),
-              row.skippedModels?.length > 0 && el('div', { className: 'agy-lab-error-text' }, txt('目录已满，本次未加载：', 'Catalog full, skipped: ') + row.skippedModels.join('、'))),
+              row.skippedLevels && catalogueWarning(row.skippedLevels)),
             btn(txt('移除', 'Remove'), () => void runBusy(txt('正在移除…', 'Removing…'), async () => {
               await api.remove(row.id);
               if (sourceId === row.id) resetSource(false);

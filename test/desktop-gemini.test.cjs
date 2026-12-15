@@ -38,7 +38,7 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
     'agy-ext-def-medium', 'agy-ext-def-high', 'agy-ext--exec-abc-medium', 'agy-ext--exec-abc-high',
     'agy-ext--exec-def-medium', 'agy-ext--exec-def-high',
   ]);
-  assert.equal(lab.orchestrator.model, 'MODEL_PLACEHOLDER_M1208');
+  assert.equal(lab.orchestrator.model, 'MODEL_PLACEHOLDER_M1204');
   assert.deepEqual(gemini.models(), lab);
   const source = ['orchestrator_picks.js', 'renderer_gemini.js']
     .map(file => fs.readFileSync(path.join(__dirname, '../scripts', file), 'utf8')).join('\n');
@@ -50,9 +50,8 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   } };
   const merge = vm.runInNewContext(source + '\nagyLabGeminiStatus', { window: { __agyLabBridge: bridge } });
   const create = (_, input) => ({ ...input });
-  const proto = { Model: { GOOGLE_GEMINI_INTERNAL_BYOM: 326, PLACEHOLDER_M1200: 2200, PLACEHOLDER_M1201: 2201,
-    PLACEHOLDER_M1202: 2202, PLACEHOLDER_M1203: 2203, PLACEHOLDER_M1204: 2204, PLACEHOLDER_M1205: 2205,
-    PLACEHOLDER_M1206: 2206, PLACEHOLDER_M1207: 2207, PLACEHOLDER_M1208: 2208 } };
+  const proto = { Model: { GOOGLE_GEMINI_INTERNAL_BYOM: 326 } };
+  for (let i = 1196; i <= 1204; i++) proto.Model['PLACEHOLDER_M' + i] = 1000 + i;
   const original = {
     cascadeModelConfigData: {
       clientModelConfigs: [{ label: 'Gemini', modelId: 'gemini', modelOrAlias: { choice: { value: 7 } } }],
@@ -72,7 +71,7 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   assert.equal(config.groupedModels['agy-ext-abc'].supportedThinkingLevels.length, 2);
   assert.equal(config.groupedModels.gemini.displayName, 'Gemini');
   const [native, row, medium, high, hidden] = config.clientModelConfigs;
-  assert.equal(row.modelOrAlias.choice.value, 2208);
+  assert.equal(row.modelOrAlias.choice.value, 2204);
   assert.equal(native.agyLabKeyNative, true);
   assert.equal(hidden.agyLabByok.modelName, 'gemini-api://127.0.0.1/models/agy-ext-def-medium');
   assert.equal(config.clientModelConfigs.length, 10);
@@ -121,7 +120,7 @@ test('Gemini key planner metadata selects the executor budget without touching t
   } };
   const create = (_, input) => ({ ...input });
   const proto = { Model: { GOOGLE_GEMINI_INTERNAL_BYOM: 326 } };
-  for (let i = 1200; i < 1220; i++) proto.Model['PLACEHOLDER_M' + i] = 1000 + i;
+  for (let i = 1180; i < 1220; i++) proto.Model['PLACEHOLDER_M' + i] = 1000 + i;
   const merge = vm.runInNewContext(source + '\nagyLabGeminiStatus', { window: { __agyLabBridge: bridge } });
   const status = await merge(active, create, proto, service);
   const options = status.cascadeModelConfigData.clientModelConfigs
@@ -136,6 +135,22 @@ test('Gemini key planner metadata selects the executor budget without touching t
   assert.equal(resolve({ planModel: 7 }, options, create, proto).agyLabByok, undefined);
   assert.equal(options.find(item => item.value === 2201).agyLabByok.maxTokens, 640000);
   assert.equal(native.agyLabByok, undefined);
+});
+
+test('local Gemini keeps native slots free even for disabled models or missing planner metadata', async () => {
+  const { gemini } = setup();
+  const source = fs.readFileSync(path.join(__dirname, '../scripts/renderer_gemini.js'), 'utf8');
+  const planners = vm.runInNewContext(source + '\nagyLabLocalPlannerModels');
+  const option = (modelId, value) => ({ modelId, modelOrAlias: { choice: { case: 'model', value } } });
+  const native = await planners(null, [
+    option('local', 2200), { ...option('disabled', 2199), disabled: true },
+    { ...option('agy-ext-abc-high', 2201), agyLabByok: {} }, option('gemini-pro-orchestrator-lab', 2202),
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(native)), [{ id: 'local', model: 2200 }, { id: 'disabled', model: 2199 }]);
+  const result = gemini.models(native);
+  assert.equal(result.models[0].model, 'MODEL_PLACEHOLDER_M1201');
+  assert.equal(result.roleModels.find(m => m.id === 'agy-ext--exec-abc-medium').model, 'MODEL_PLACEHOLDER_M1198');
+  assert.deepEqual(gemini.models(), result);
 });
 
 test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Code or an external provider', async t => {

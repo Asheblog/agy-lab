@@ -14,23 +14,29 @@ async function agyLabGeminiStatus(status, create, proto, service) {
     }
 }
 
-// ClientModelConfig omits numeric windows. Only send local model IDs and
-// token counts across the bridge, never the native account or its catalogue.
+// Reserve native choices even if their context limits are unavailable.
+// Only send local model IDs, enum values and token counts across the bridge.
 async function agyLabLocalPlannerModels(service, options) {
-    if (!service?.agyLabLocalCatalogue) return [];
+    let models;
     try {
-        const {response} = await service.agyLabLocalCatalogue();
-        const planners = [];
-        for (const {modelId, disabled} of options) {
-            const entry = response?.models?.[modelId];
-            if (disabled || !entry?.maxTokens) continue;
-            planners.push({id: modelId, maxTokens: entry.maxTokens, maxOutputTokens: entry.maxOutputTokens});
-        }
-        return planners;
+        models = (await service?.agyLabLocalCatalogue?.())?.response?.models;
     } catch {
         console.warn('[AGY Lab] Gemini planner windows unavailable. Using saved model limits.');
-        return [];
     }
+    const planners = [];
+    for (const {modelId, disabled, modelOrAlias, agyLabByok} of options) {
+        if (agyLabByok || modelId === 'gemini-pro-orchestrator-lab') continue;
+        const entry = !disabled && models?.[modelId];
+        const choice = modelOrAlias?.choice;
+        const planner = {id: modelId};
+        if (choice?.case === 'model' && Number.isSafeInteger(choice.value)) planner.model = choice.value;
+        if (entry?.maxTokens) {
+            planner.maxTokens = entry.maxTokens;
+            planner.maxOutputTokens = entry.maxOutputTokens;
+        }
+        if (planner.model || planner.maxTokens) planners.push(planner);
+    }
+    return planners;
 }
 
 function agyLabKeyRow(config, remote, fallback, create, proto) {

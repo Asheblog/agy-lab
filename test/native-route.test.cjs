@@ -199,7 +199,7 @@ test('native checkpoints keep ordinary slots, manual executor limits and hidden 
 
   // Regular visible variants always take slot priority over hidden execution companions when slots run low.
   const nearlyFull = officialCatalogue();
-  for (let slot = 1200; slot <= 1648; slot++) nearlyFull.models[`g-${slot}`] = { model: `MODEL_PLACEHOLDER_M${slot}` };
+  for (let slot = 800; slot <= 1648; slot++) nearlyFull.models[`g-${slot}`] = { model: `MODEL_PLACEHOLDER_M${slot}` };
   const tight = injectCatalogue(
     nearlyFull, [gpt], new SlotTable(path.join(temporaryDirectory(context), 'tight.json')),
     { includeOrchestratorExec: true },
@@ -253,7 +253,7 @@ test('never offers a placeholder that an earlier official catalogue reserved', c
 
 test('keeps legacy bindings when no new placeholders remain', context => {
   const file = path.join(temporaryDirectory(context), 'slots.json');
-  const retired = Array.from({ length: 450 }, (_, i) => ['agy-ext-retired' + i, 1200 + i]);
+  const retired = Array.from({ length: 850 }, (_, i) => ['agy-ext-retired' + i, 800 + i]);
   const active = 'agy-ext-still';
   const legacy = Object.fromEntries([...retired, [active, 1650]]);
   fs.writeFileSync(file, JSON.stringify(legacy));
@@ -266,14 +266,14 @@ test('keeps legacy bindings when no new placeholders remain', context => {
   assert.deepEqual(bindings, legacy);
   assert.deepEqual(officialSlots, [1200]);
   assert.deepEqual(new SlotTable(file).assign([retired[1][0], active], []), {
-    [retired[1][0]]: 1201, [active]: 1650,
+    [retired[1][0]]: 801, [active]: 1650,
   });
 });
 
 test('publishes only assigned Standard and Fast variants when placeholders run out', context => {
   const slots = new SlotTable();
   const original = officialCatalogue();
-  for (let slot = 1201; slot <= 1647; slot++) original.models[`official-${slot}`] = { model: `MODEL_PLACEHOLDER_M${slot}` };
+  for (let slot = 800; slot <= 1647; slot++) original.models[`official-${slot}`] = { model: `MODEL_PLACEHOLDER_M${slot}` };
   const standard = { id: 'luna', model: 'gpt-6-luna', authType: 'siwc', effortOverride: ['low', 'high'] };
   const before = injectCatalogue(original, [standard], slots).catalogue;
   const omitted = { id: 'extra', model: 'coder', baseUrl: 'https://models.example.test', effortOverride: ['high'] };

@@ -3,8 +3,7 @@
 // Registers saved external connections in the language server's model catalogue.
 // Each family has one model per reasoning effort, bound to a placeholder enum. Bindings
 // are persisted so the same selection keeps its enum across restarts.
-const fs = require('node:fs');
-const path = require('node:path');
+const { SlotTable, placeholderNumber } = require('./native-model-slots.cjs');
 const { effortsFor } = require('./reasoning.cjs');
 const { speedsFor } = require('./subscription-speed.cjs');
 const {
@@ -38,8 +37,6 @@ const SUPPORTED_MIME_TYPES = Object.freeze({
 const MODEL_PREFIX = 'agy-ext-';
 // Double hyphen avoids colliding with any regular connection group id (which strips hyphens).
 const ORCHESTRATOR_EXEC_PREFIX = 'agy-ext--exec-';
-const SLOT_FIRST = 1200;
-const SLOT_LAST = 1650;
 // A connection's context size is the point where the language server compacts the history.
 // The host compacts at maxTokens - max(maxOutputTokens, HOST_OUTPUT_RESERVE), so the catalogue
 // declares that much more. The macOS build lifts the host's 256K cap (scripts/bundle_context.py).
@@ -177,60 +174,6 @@ function executorVariants(catalogue, connections, variants) {
   return base.concat(extra).filter(item => !Object.hasOwn(catalogue.models ?? {}, item.id));
 }
 
-class SlotTable {
-  constructor(file) {
-    this.file = file;
-    this.state = {};
-  }
-
-  readState() {
-    if (!this.file) return this.state;
-    return fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {};
-  }
-
-  saveState(state) {
-    if (!this.file) {
-      this.state = state;
-      return;
-    }
-    fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(this.file + '.tmp', JSON.stringify(state), { mode: 0o600 });
-    fs.renameSync(this.file + '.tmp', this.file);
-  }
-
-  assign(ids, reserved) {
-    const { officialSlots = [], ...bindings } = this.readState();
-    const official = new Set(officialSlots);
-    for (const slot of reserved) {
-      if (slot >= SLOT_FIRST && slot <= SLOT_LAST) official.add(slot);
-    }
-    // Native preferences store enums, so retired slots must not point to a different Lab variant.
-    const taken = new Set([...official, ...Object.values(bindings)]);
-    const active = {};
-    let changed = official.size !== officialSlots.length;
-    let free = SLOT_FIRST;
-    for (const id of ids) {
-      const saved = bindings[id];
-      if (saved !== undefined && !official.has(saved)) {
-        active[id] = saved;
-        continue;
-      }
-      while (taken.has(free)) free++;
-      if (free > SLOT_LAST) continue;
-      active[id] = bindings[id] = free;
-      taken.add(free++);
-      changed = true;
-    }
-    if (changed) this.saveState({ ...bindings, officialSlots: [...official] });
-    return active;
-  }
-}
-
-function placeholderNumber(value) {
-  const match = /^MODEL_PLACEHOLDER_M(\d+)$/.exec(value || '');
-  return match ? Number(match[1]) : undefined;
-}
-
 function catalogueEntry(variant, slot) {
   const supportsImages = variant.supportsImages === true;
   return {
@@ -250,6 +193,16 @@ function catalogueEntry(variant, slot) {
   };
 }
 
+// One effort can have several execution budgets. Report it only once per connection.
+function skippedLevels(variants) {
+  const regular = new Set(), execution = new Set();
+  for (const variant of variants) {
+    const levels = variant.orchestratorExec ? execution : regular;
+    levels.add(variant.label);
+  }
+  return { regular: regular.size, execution: execution.size };
+}
+
 // Adds the external models to a fetchAvailableModels response. Families whose ids clash
 // with official models are skipped rather than overriding the official entry.
 function injectCatalogue(catalogue, connections, slotTable, { includeOrchestratorExec = false } = {}) {
@@ -261,10 +214,16 @@ function injectCatalogue(catalogue, connections, slotTable, { includeOrchestrato
     return !clash;
   });
   const regularVariants = groups.flatMap(group => group.variants);
-  const execVariants = includeOrchestratorExec ? executorVariants(catalogue, connections, regularVariants) : [];
-  const requested = [...regularVariants, ...execVariants];
+  let companions = [];
   const binding = variant => variant.binding ?? variant.id;
-  const slots = slotTable.assign(requested.map(binding), reserved);
+  const slots = slotTable.assign(regularVariants.map(binding), reserved, active => {
+    if (!includeOrchestratorExec) return [];
+    // Only published choices can participate in a handoff, on either side.
+    const loaded = regularVariants.filter(variant => Object.hasOwn(active, variant.id));
+    companions = executorVariants(catalogue, connections, loaded);
+    return companions.map(binding);
+  });
+  const requested = regularVariants.concat(companions);
   const variants = requested.filter(variant => Object.hasOwn(slots, binding(variant)));
   const skipped = requested.filter(variant => !Object.hasOwn(slots, binding(variant)));
   if (skipped.length) {
@@ -330,5 +289,5 @@ function contextTokensOf(value) {
 module.exports = {
   DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS,
   ORCHESTRATOR_EXEC_PREFIX, SUPPORTED_MIME_TYPES, SlotTable, connectionLabel, contextTokensOf, groupsFor, iconDetailsFor,
-  injectCatalogue, resolveVariant, variantsFor,
+  injectCatalogue, resolveVariant, skippedLevels, variantsFor,
 };

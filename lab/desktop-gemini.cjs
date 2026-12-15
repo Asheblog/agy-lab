@@ -20,9 +20,15 @@ function desktopGemini({ route, slotTable, listConnections, appDataDir }) {
     models(planners = []) {
       // Use the exact same slots, labels, visibility and effort groups as Cloud Code.
       const models = Object.create(null);
-      for (const { id, maxTokens, maxOutputTokens } of planners) {
-        if (typeof id !== 'string' || !id || id.startsWith('agy-ext-') || !Number.isSafeInteger(maxTokens)) continue;
-        models[id] = { maxTokens, maxOutputTokens: Number.isSafeInteger(maxOutputTokens) ? maxOutputTokens : 0 };
+      for (const { id, model, maxTokens, maxOutputTokens } of planners) {
+        if (typeof id !== 'string' || !id || id.startsWith('agy-ext-') || id === 'gemini-pro-orchestrator-lab') continue;
+        const entry = {};
+        if (Number.isSafeInteger(model)) entry.model = model;
+        if (Number.isSafeInteger(maxTokens)) {
+          entry.maxTokens = maxTokens;
+          entry.maxOutputTokens = Number.isSafeInteger(maxOutputTokens) ? maxOutputTokens : 0;
+        }
+        models[id] = entry;
       }
       const catalogue = route.rewriteCatalogue({ models, agentModelSorts: [{ groups: [] }] });
       const [visible, ...hidden] = catalogue.agentModelSorts[0].groups;
