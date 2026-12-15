@@ -120,7 +120,7 @@ function generationRecord(batch, generation, generatorIndex) {
   const indices = Array.isArray(generation.stepIndices)
     ? generation.stepIndices.filter(index => Number.isSafeInteger(index) && index >= 0) : [];
   const stepIndex = indices.reduce((first, index) => first === null || index < first ? index : first, null);
-  const metadata = stepIndex === null ? undefined : batch.steps[stepIndex - batch.stepOffset]?.metadata;
+  const metadata = stepIndex === null ? undefined : batch.steps.get(stepIndex - batch.stepOffset)?.metadata;
   const times = timing(chat, metadata, indices.length === 1);
   if (!times.timestampMs) return;
   const ids = identifiers(chat.customMetadata?.request_id, usage.responseId, usage.messageId);
@@ -183,7 +183,8 @@ function checkpointRecord(batch, step, stepIndex) {
 function usageRecords({ conversationId, trajectoryId, generations = [], generatorOffset = 0, steps = [], stepOffset = 0 }) {
   const executors = new Set(generations.map(g => modelKey(g?.plannerConfig?.planExecuteConfig?.executionModel)).filter(Boolean));
   const batch = {
-    conversationId, trajectoryId, steps, stepOffset, executor: executors.size === 1 ? executors.values().next().value : null,
+    conversationId, trajectoryId, stepOffset, steps: steps instanceof Map ? steps : new Map(steps.entries()),
+    executor: executors.size === 1 ? executors.values().next().value : null,
     covered: new Set(), ids: new Set(), records: new Map(), names: new Map(),
   };
   generations.forEach((generation, index) => generationRecord(batch, generation, generatorOffset + index));

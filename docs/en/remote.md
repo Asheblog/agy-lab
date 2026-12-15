@@ -38,7 +38,7 @@
 With Powertools enabled, Lab reads usage reported by the remote language server over the existing SSH connection. No additional sign-in, remote script or model forwarding is required. Collection stops on disconnect and resumes on reconnect.
 
 - Open **Powertools → Overview** on the local desktop. Once remote records are available, the device filter offers all devices, this computer and SSH. SSH combines all remote hosts. In the SSH view, weekly usage defaults to all models over the last seven days, independent of local quota resets. Select all accounts to include remote requests, which are not attributed to the local Google login.
-- Click the speed or usage button beside the SSH composer to see input and output tokens, cache hits and speed for the current conversation. Values refresh as generation records arrive. Disable **Speed & statistics** to hide the button.
+- Click the speed or usage button beside the SSH composer to see input and output tokens, cache hits and speed for the current conversation. The button appears when the remote service reports usage. Lab reads long conversations in batches and resumes incomplete reads on updates or reconnection. Disable **Speed & statistics** to hide the button.
 - Lab keeps about 20,000 records from the last 30 days on this computer and prioritizes up to 4,096 recent conversations per host per batch. The usage store excludes raw conversation identifiers, message text, credentials and request headers. Unreported usage cannot be reconstructed.
 
 ### Known Limitations

@@ -22,6 +22,12 @@ function setup(t) {
   });
   return {
     reopen() { store.close(); store = openUsageStore(dir); },
+    asLegacyCursor() {
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(path.join(dir, 'ssh-usage.sqlite'));
+      try { db.exec("UPDATE cursors SET cursor=json_remove(cursor, '$.paged')"); }
+      finally { db.close(); }
+    },
     list: () => store.list(),
     session: () => store.session(target),
     cursor: () => store.readCursor(target),
@@ -111,4 +117,28 @@ test('partial step retry cursor survives storage and is dropped when the next re
   assert.equal(f.write([g]), false);
   assert.equal(f.list(), before);
   assert.deepEqual(f.cursor(), { generatorOffset: 1, stepOffset: 1, lastModifiedTime: iso(50) });
+});
+
+test('1.3.4 first-page cursors recheck only uncovered tails and retain existing samples', t => {
+  const f = setup(t);
+  const data = [generation(0, 10, 'one'), generation(1, 20, 'two')];
+  f.write(data);
+  f.asLegacyCursor();
+  assert.equal(f.cursor().lastModifiedTime, iso(50));
+  f.write(data, { cursor: { stepOffset: 9 } });
+  f.asLegacyCursor();
+  assert.deepEqual(f.cursor(), { generatorOffset: 2, stepOffset: 9, lastModifiedTime: '' });
+  assert.deepEqual(counts(f.list()), [10, 20]);
+  f.write([data[1]], { generatorOffset: 1, cursor: { stepOffset: 9 } });
+  f.reopen();
+  assert.equal(f.cursor().lastModifiedTime, iso(50));
+  assert.deepEqual(counts(f.list()), [10, 20]);
+});
+
+test('a restart preserves intermediate missing checkpoints without persisting raw steps', t => {
+  const f = setup(t);
+  const cursor = { stepOffset: 17, pendingStepOffset: 3, pendingSteps: [3, 7, 12], lastModifiedTime: '' };
+  f.write([], { cursor: { ...cursor, steps: [{ text: 'private' }] } });
+  f.reopen();
+  assert.deepEqual(f.cursor(), { ...cursor, generatorOffset: 0 });
 });

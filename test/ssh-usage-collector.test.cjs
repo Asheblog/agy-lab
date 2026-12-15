@@ -203,6 +203,7 @@ test('stale replies from replaced connections are discarded, and step failure pr
     const ready = Promise.withResolvers();
     const f = fixture(context, call => {
       if (f.calls.length === 1) { started.resolve(); return pending.promise; }
+      if (call.request.generatorMetadataOffset) return {};
       if (call.method === stepMethod) throw Object.assign(new Error('private'), { code: 7 });
       return { generatorMetadata: [generation(1, { checkpointIndex: 0, stepsCoveredByCheckpoint: [0] }), generation(2)] };
     });
@@ -233,8 +234,8 @@ for (const [scenario, previous] of [
 ]) test('standalone compaction is counted ' + scenario,
   { timeout: 5000 }, async context => {
     const ready = Promise.withResolvers();
-    const f = fixture(context, ({ method }) => {
-      if (method === generationMethod) return { generatorMetadata: [generation(3)] };
+    const f = fixture(context, ({ method, request }) => {
+      if (method === generationMethod) return { generatorMetadata: [generation(3)].slice(request.generatorMetadataOffset) };
       return { steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT', checkpoint: { sessionSummary: 'private' },
         metadata: { createdAt, modelUsage: { inputTokens: 400, outputTokens: 30 } } }] };
     });
@@ -246,7 +247,7 @@ for (const [scenario, previous] of [
     await tick();
     f.streams[0].write({ updates: { chat: summary(5) } });
     const { records } = await ready.promise;
-    assert.equal(f.calls[1].request.stepOffset, 4);
+    assert.equal(f.calls.at(-1).request.stepOffset, 4);
     assert.equal(records.find(r => r.role === 'compaction').inputTokens, 400);
     assert.doesNotMatch(JSON.stringify(records), /private/);
   });
@@ -320,8 +321,8 @@ test('an incomplete steps tail defers recovery during live updates without reloa
 test('an unfinished terminal checkpoint remains pending until metadata arrives', { timeout: 5000 }, async context => {
   const first = Promise.withResolvers();
   const second = Promise.withResolvers();
-  const f = fixture(context, ({ method }) => {
-    if (method === generationMethod) return { generatorMetadata: [generation(1)] };
+  const f = fixture(context, ({ method, request }) => {
+    if (method === generationMethod) return { generatorMetadata: [generation(1)].slice(request.generatorMetadataOffset) };
     const metadata = f.saved.length ? { createdAt, modelUsage: { outputTokens: 20 } } : {};
     return { steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT', metadata }] };
   });
@@ -337,3 +338,113 @@ test('an unfinished terminal checkpoint remains pending until metadata arrives',
   assert.equal(complete.cursor.pendingStepOffset, undefined);
   assert.equal(complete.records.find(r => r.kind === 'checkpoint').outputTokens, 20);
 });
+
+test('a settled SSH conversation reads the buffered generator pages and skips unrelated step pages',
+  { timeout: 5000 }, async context => {
+    const done = Promise.withResolvers();
+    const f = fixture(context, ({ method, request }) => {
+      if (method === generationMethod) {
+        const offset = request.generatorMetadataOffset;
+        if (offset === 0) return { generatorMetadata: [generation(0, { createdAt: undefined }), generation(2)] };
+        if (offset === 2) return { generatorMetadata: [generation(86, { checkpointIndex: 84 })] };
+        return {};
+      }
+      if (request.stepOffset === 0) return { steps: [{ metadata: { createdAt } }, { toolCall: 'private' }] };
+      if (request.stepOffset === 84) return { steps: [{ type: 23, metadata: { createdAt, modelUsage: { inputTokens: 20 } } }] };
+      throw new Error('unexpected step page');
+    });
+    f.watch({ record: done.resolve });
+    f.connect();
+    await tick();
+    f.streams[0].write({ updates: { session: summary(87) } });
+    const result = await done.promise;
+    assert.deepEqual(f.calls.map(c => c.request.generatorMetadataOffset ?? c.request.stepOffset), [0, 2, 0, 84]);
+    assert.equal(result.cursor.generatorOffset, 3);
+    assert.equal(result.cursor.lastModifiedTime, summary(87).lastModifiedTime);
+    assert.deepEqual(result.records.map(r => r.stepIndex), [0, 2, 86, 84]);
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+    assert.deepEqual(f.failures, []);
+  });
+
+test('an oversized set of pages leaves a bounded, resumable SSH usage cursor',
+  { timeout: 5000 }, async context => {
+    const first = Promise.withResolvers();
+    const next = Promise.withResolvers();
+    const f = fixture(context, ({ method, request }) => {
+      if (method === generationMethod) return { generatorMetadata: [generation(request.generatorMetadataOffset)] };
+      return { steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' }] };
+    });
+    f.watch({ readCursor: () => f.saved.at(-1)?.cursor,
+      record: row => (f.saved.length === 1 ? first : next).resolve(row) });
+    const connection = f.connect();
+    await tick();
+    const update = { updates: { session: summary(10) } };
+    f.streams[0].write(update);
+    const partial = await first.promise;
+    assert.equal(partial.cursor.generatorOffset, 8);
+    assert.equal(partial.cursor.lastModifiedTime, '');
+    assert.equal(f.failures[0].stage, 'usage-limit');
+    connection.abort();
+    f.connect();
+    await tick();
+    f.streams[1].write(update);
+    const complete = await next.promise;
+    assert.deepEqual(complete.records.map(r => r.generatorIndex), [7, 8, 9]);
+    assert.equal(complete.cursor.lastModifiedTime, summary(10).lastModifiedTime);
+  });
+
+test('a failed generator continuation keeps the first page and does not mark the summary complete',
+  { timeout: 5000 }, async context => {
+    const done = Promise.withResolvers();
+    const f = fixture(context, ({ method, request }) => {
+      if (method === stepMethod) return { steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' }] };
+      if (request.generatorMetadataOffset) throw Object.assign(new Error('private'), { code: 7 });
+      return { generatorMetadata: [generation(0), generation(1)] };
+    });
+    f.watch({ record: done.resolve });
+    f.connect();
+    await tick();
+    f.streams[0].write({ updates: { session: summary(5) } });
+    const result = await done.promise;
+    assert.equal(result.records.length, 2);
+    assert.equal(result.cursor.generatorOffset, 2);
+    assert.equal(result.cursor.lastModifiedTime, '');
+    assert.deepEqual(f.failures, [{ hostId: 'server', stage: 'usage-page', code: 7 }]);
+  });
+
+test('an idle history continues once without a new message when the first batch fills',
+  { timeout: 5000 }, async context => {
+    const complete = Promise.withResolvers();
+    const f = fixture(context, ({ method, request }) => {
+      if (method === generationMethod) return { generatorMetadata: [generation(request.generatorMetadataOffset)] };
+      return { steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' }] };
+    });
+    f.watch({ record: batch => { if (batch.cursor.lastModifiedTime) complete.resolve(batch); } });
+    f.connect();
+    await tick();
+    f.streams[0].write({ updates: { session: summary(11) } });
+    const { cursor } = await complete.promise;
+    assert.equal(cursor.generatorOffset, 11);
+    assert.equal(f.saved.length, 2);
+    assert.equal(new Set(f.saved.flatMap(batch => batch.records.map(r => r.generatorIndex))).size, 11);
+  });
+
+test('step pagination keeps every pending checkpoint, including those between the first and last',
+  { timeout: 5000 }, async context => {
+    const complete = Promise.withResolvers();
+    const generations = Array.from({ length: 12 }, (_, i) => generation(i * 2 + 2, { checkpointIndex: i * 2 + 1 }));
+    const f = fixture(context, ({ method, request }) => {
+      if (method === generationMethod) return { generatorMetadata: generations.slice(request.generatorMetadataOffset) };
+      return { steps: [{ type: 23, metadata: { createdAt, modelUsage: { inputTokens: 20 } } }] };
+    });
+    f.watch({ record: batch => { if (batch.cursor.lastModifiedTime) complete.resolve(batch); } });
+    f.connect();
+    await tick();
+    f.streams[0].write({ updates: { session: summary(25) } });
+    const { cursor } = await complete.promise;
+    assert.equal(cursor.pendingStepOffset, undefined);
+    assert.equal(cursor.pendingSteps, undefined);
+    assert.deepEqual(f.saved[0].cursor.pendingSteps, [17, 19, 21, 23]);
+    assert.deepEqual(f.saved.flatMap(b => b.records.filter(r => r.kind === 'checkpoint').map(r => r.stepIndex)),
+      generations.map((_, i) => i * 2 + 1));
+  });

@@ -113,6 +113,7 @@ function archiveStatements(db) {
 function createStore(db, now) {
   const archive = archiveStatements(db);
   const selectCursor = db.prepare('SELECT cursor FROM cursors WHERE session=? AND time>=?');
+  const lastSample = db.prepare('SELECT payload FROM samples WHERE session=? AND slot=?');
   const putCursor = db.prepare('INSERT OR REPLACE INTO cursors VALUES(?, ?, ?)');
   const putSample = db.prepare(`INSERT INTO samples VALUES(?, ?, ?, ?)
     ON CONFLICT(session,slot) DO UPDATE SET time=excluded.time, payload=excluded.payload
@@ -137,8 +138,19 @@ function createStore(db, now) {
   prune();
 
   function readCursor(target) {
-    const row = selectCursor.get(sessionKey(target), now() - RETENTION_MS);
-    return row && JSON.parse(row.cursor);
+    const key = sessionKey(target);
+    const row = selectCursor.get(key, now() - RETENTION_MS);
+    if (!row) return;
+    const { paged, ...cursor } = JSON.parse(row.cursor);
+    // 1.3.4 could mark the first page as complete. Preserve its offsets and
+    // recheck the tail only when the last generation doesn't cover the end.
+    if (!paged && cursor.lastModifiedTime && cursor.generatorOffset > 0) {
+      const sample = lastSample.get(key, 'g' + (cursor.generatorOffset - 1));
+      const last = sample && JSON.parse(sample.payload);
+      const tail = cursor.stepOffset - 1;
+      if (last?.stepIndex !== tail && !last?.coveredSteps?.includes(tail)) cursor.lastModifiedTime = '';
+    }
+    return cursor;
   }
 
   function record(batch) {
@@ -162,8 +174,8 @@ function createStore(db, now) {
       }
       const { stepOffset, generatorOffset, checkpointIndex, lastModifiedTime, pendingStepOffset, retryGeneratorOffset } = cursor;
       const stamp = Date.parse(lastModifiedTime);
-      const cursorData = JSON.stringify({ stepOffset, generatorOffset, checkpointIndex, lastModifiedTime,
-        pendingStepOffset, retryGeneratorOffset });
+      const cursorData = JSON.stringify({ paged: true, stepOffset, generatorOffset, checkpointIndex, lastModifiedTime,
+        pendingStepOffset, retryGeneratorOffset, pendingSteps: cursor.pendingSteps });
       putCursor.run(key, Number.isFinite(stamp) ? Math.min(time, stamp) : time, cursorData);
       writes += records.length + 1;
       prune();

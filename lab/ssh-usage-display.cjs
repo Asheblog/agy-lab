@@ -6,6 +6,44 @@ const WORLD = 17041;
 const windows = new Set();
 let source;
 
+// The native conversation footer survives send / cancel / dictation changes.
+// Chat-composer controls can belong to another pane on the same page.
+function watchComposer(route, button, panel) {
+  const footer = '[data-agent-composer-root]';
+  const secondary = '[data-side-panel-focus-scope="true"],[data-testid="side-question-tab-composer"],[data-testid="subagent-tab-composer"]';
+  let frame;
+  let root;
+  function mount() {
+    frame = undefined;
+    if (location.origin + location.pathname !== route) return;
+    const roots = Array.from(document.querySelectorAll(footer)).filter(item => !item.closest(secondary));
+    root = roots.length === 1 ? roots[0] : null;
+    const actions = root?.querySelector(':scope > .shrink-0');
+    if (!actions) {
+      if (panel.matches(':popover-open')) panel.hidePopover();
+      button.remove();
+      return;
+    }
+    if (button.nextElementSibling !== actions) actions.before(button);
+  }
+  mount();
+  function hasFooter(node) {
+    return node.nodeType === 1 && (node.matches(footer) || node.querySelector(footer));
+  }
+  const observer = new MutationObserver(changes => {
+    if (frame || !changes.some(change => change.target === root ||
+        Array.from(change.addedNodes).some(hasFooter) || Array.from(change.removedNodes).some(hasFooter))) return;
+    frame = requestAnimationFrame(mount);
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  return () => {
+    observer.disconnect();
+    if (frame) cancelAnimationFrame(frame);
+    button.remove();
+    panel.remove();
+  };
+}
+
 function showMeter(route, stats) {
   if (location.origin + location.pathname !== route) return;
   const reopen = globalThis.labMeter?.route === route && globalThis.labMeter?.panel.matches(':popover-open');
@@ -57,26 +95,10 @@ function showMeter(route, stats) {
     if (panel.matches(':popover-open')) return panel.hidePopover();
     open();
   });
-  let frame;
-  function mount() {
-    frame = undefined;
-    if (location.origin + location.pathname !== route) return;
-    const anchors = document.querySelectorAll('[data-testid="chat-composer-send-wrapper"],[data-testid="chat-composer-stop"]');
-    const anchor = anchors.length === 1 ? anchors[0] : null;
-    if (anchor && button.nextElementSibling !== anchor) anchor.before(button);
-    if (!anchor && button.isConnected) button.remove();
-  }
-  mount();
+  const unmount = watchComposer(route, button, panel);
   if (reopen && button.isConnected) open();
-  const observer = new MutationObserver(() => {
-    if (!frame && (!button.isConnected || !button.nextElementSibling)) frame = requestAnimationFrame(mount);
-  });
-  observer.observe(document.body, { childList: true, subtree: true });
   function dispose() {
-    observer.disconnect();
-    if (frame) cancelAnimationFrame(frame);
-    button.remove();
-    panel.remove();
+    unmount();
     delete globalThis.labMeter;
   }
   globalThis.labMeter = { route, panel, dispose };
@@ -96,7 +118,7 @@ function registerMeter(contents, hostId, allowedOrigin) {
       const payload = JSON.stringify([url.origin + url.pathname, stats]);
       if (shown === payload) return;
       shown = stats ? payload : undefined;
-      const code = '(' + showMeter.toString() + ')(...' + payload + ');void 0';
+      const code = `{const watchComposer=${watchComposer};(${showMeter})(...${payload});void 0;}`;
       void contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]).catch(error => {
         if (contents.isDestroyed() || contents.getURL() !== url.href) return;
         if (shown === payload) shown = undefined;

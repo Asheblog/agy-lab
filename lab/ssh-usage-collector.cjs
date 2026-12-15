@@ -7,6 +7,7 @@ const { usageRecords, isCheckpointStep, timestamp } = require('./ssh-usage-recor
 const LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PENDING = 4096;
 const INTERVAL_MS = 250;
+const MAX_PAGES = 8;
 const TRANSIENT = new Set([4, 14, 'ECONNRESET', 'ETIMEDOUT', 'EPIPE']);
 
 function validId(value) {
@@ -41,7 +42,10 @@ function stepRange(target, previous, generations, generatorOffset) {
   let tailCovered = false;
   if (previous?.pendingStepOffset != null) {
     required.add(previous.pendingStepOffset);
-    if (checkpointIndex >= previous.pendingStepOffset) required.add(checkpointIndex);
+    // An interrupted page can leave several non-contiguous checkpoints behind.
+    if (previous.pendingSteps) {
+      for (const index of previous.pendingSteps) required.add(index);
+    } else if (checkpointIndex >= previous.pendingStepOffset) required.add(checkpointIndex);
   }
   for (const [i, generation] of generations.entries()) {
     const { chatModel, stepIndices } = generation ?? {};
@@ -71,17 +75,20 @@ function stepRange(target, previous, generations, generatorOffset) {
   return { stepOffset, checkpointIndex, required, timestamps };
 }
 
-function missingSteps(plan, steps) {
+function missingSteps(plan, steps = new Map()) {
   const pending = {};
+  const missing = [];
   for (const index of plan.required) {
-    const step = steps[index - plan.stepOffset];
+    const step = steps.get(index - plan.stepOffset);
     const metadata = step?.metadata;
     const generator = plan.timestamps.get(index);
     const time = timestamp(metadata?.createdAt) ?? timestamp(metadata?.startedAt);
     if (time || (generator == null && step?.type && !isCheckpointStep(step))) continue;
+    missing.push(index);
     pending.pendingStepOffset = Math.min(pending.pendingStepOffset ?? index, index);
     if (generator != null) pending.retryGeneratorOffset = Math.min(pending.retryGeneratorOffset ?? generator, generator);
   }
+  if (missing.length > 1) pending.pendingSteps = missing;
   return pending;
 }
 
@@ -102,53 +109,95 @@ async function readArray(read, params, key) {
   return reply[key] ?? [];
 }
 
-async function readUsage(backend, target, signal, report) {
+// The native service truncates both RPCs by encoded size, not row count.
+// A settled turn whose final step is covered needs no extra page probe.
+async function readGenerations(backend, target, signal, report) {
   let previous = target.previous;
   const { conversationId: cascadeId, summary } = target;
-  // The last item can still be streaming when the summary first changes.
   let generatorOffset = Math.max(0, (previous?.generatorOffset ?? 0) - 1);
   if (target.idle && previous?.retryGeneratorOffset != null) {
     generatorOffset = Math.min(generatorOffset, previous.retryGeneratorOffset);
   }
-  const generators = () => readArray(backend.getGeneratorMetadata,
-    { cascadeId, generatorMetadataOffset: generatorOffset, signal }, 'generatorMetadata');
-  let generations = await generators();
-  if (generatorOffset > 0 && !generations.length) {
+  const read = generatorMetadataOffset => readArray(backend.getGeneratorMetadata,
+    { cascadeId, generatorMetadataOffset, signal }, 'generatorMetadata');
+  let page = await read(generatorOffset);
+  if (generatorOffset > 0 && !page.length) {
     // A rollback may truncate the generations without changing trajectoryId.
     generatorOffset = 0;
     previous = undefined;
-    generations = await generators();
+    page = await read(0);
   }
+  const generations = [];
+  for (let n = 1; page.length; n++) {
+    for (const row of page) generations.push(row);
+    if (!target.idle || page.some(g => Array.isArray(g?.stepIndices) &&
+        g.stepIndices.includes(summary.stepCount - 1))) break;
+    if (n >= MAX_PAGES) {
+      report('usage-limit');
+      return { previous, generations, generatorOffset, partial: true, morePages: true };
+    }
+    try {
+      page = await read(generatorOffset + generations.length);
+    } catch (error) {
+      signal.throwIfAborted();
+      report('usage-page', error);
+      return { previous, generations, generatorOffset, partial: true };
+    }
+  }
+  return { previous, generations, generatorOffset, partial: false };
+}
+
+async function readSteps(backend, cascadeId, plan, signal, steps) {
+  let end = plan.stepOffset;
+  let pages = 0;
+  for (const stepOffset of [...plan.required].sort((a, b) => a - b)) {
+    if (stepOffset < end) continue;
+    if (++pages > MAX_PAGES) break;
+    const page = await readArray(backend.getTrajectorySteps,
+      { cascadeId, stepOffset, disableRehydration: true, signal }, 'steps');
+    if (!page.length) break;
+    end = stepOffset + page.length;
+    // Skip straight to the next required index. Do not retain pages of tool output.
+    page.forEach((step, i) => {
+      const index = stepOffset + i;
+      if (plan.required.has(index) || isCheckpointStep(step)) steps.set(index - plan.stepOffset, step);
+    });
+  }
+}
+
+async function readUsage(backend, target, signal, report) {
+  const { conversationId: cascadeId, summary } = target;
+  const { previous, generations, generatorOffset, partial, morePages } =
+    await readGenerations(backend, target, signal, report);
   const plan = stepRange(target, previous, generations, generatorOffset);
   const { stepOffset, checkpointIndex } = plan;
-  let steps = [];
+  const steps = new Map();
   let pending = {};
-  let retrySteps = false;
+  let resume = morePages && !target.retried;
   if (!target.idle && previous?.pendingStepOffset != null) {
     // During a burst of updates defer a failed tail read until the turn settles.
-    pending = missingSteps(plan, []);
+    pending = missingSteps(plan);
     if (previous.retryGeneratorOffset != null) pending.retryGeneratorOffset = previous.retryGeneratorOffset;
   } else if (stepOffset < summary.stepCount) {
     try {
-      steps = await readArray(backend.getTrajectorySteps,
-        { cascadeId, stepOffset, disableRehydration: true, signal }, 'steps');
+      await readSteps(backend, cascadeId, plan, signal, steps);
       pending = missingSteps(plan, steps);
       if (pending.pendingStepOffset != null) {
-        retrySteps = target.idle && !target.retried;
-        if (!retrySteps) report('usage-steps', new RangeError('Incomplete SSH steps'));
+        resume = target.idle && !target.retried;
+        if (!resume) report('usage-steps', new RangeError('Incomplete SSH steps'));
       }
     } catch (error) {
       signal.throwIfAborted();
       report('usage-steps', error);
-      pending = missingSteps(plan, []);
+      pending = missingSteps(plan, steps);
     }
   }
   const records = usageRecords({ ...target, generations, generatorOffset, steps, stepOffset });
   const cursor = {
     stepOffset: summary.stepCount, checkpointIndex, generatorOffset: generatorOffset + generations.length, ...pending,
-    lastModifiedTime: target.idle && pending.pendingStepOffset == null ? summary.lastModifiedTime : '',
+    lastModifiedTime: target.idle && !partial && pending.pendingStepOffset == null ? summary.lastModifiedTime : '',
   };
-  return { records, cursor, retrySteps };
+  return { records, cursor, resume };
 }
 
 function matches(target, cursor) {
@@ -209,13 +258,12 @@ class SshCollector {
     this.current = { target, controller };
     this.nextRead = Date.now() + INTERVAL_MS;
     try {
-      const { retrySteps, ...result } = await readUsage(this.backend, target, controller.signal,
+      const { resume, ...result } = await readUsage(this.backend, target, controller.signal,
         (stage, error) => this.report(stage, error));
       if (controller.signal.aborted) return;
       this.save(target, result);
-      // The final summary may arrive before its steps. Give the settled turn
-      // one rate-limited retry without waiting for another user message.
-      if (retrySteps && !this.queue.has(target.conversationId)) {
+      // Resume once at the back of the queue for late steps or oversized histories.
+      if (resume && !this.queue.has(target.conversationId)) {
         this.queue.set(target.conversationId, { ...target, previous: result.cursor, retried: true });
       }
     } catch (error) {
