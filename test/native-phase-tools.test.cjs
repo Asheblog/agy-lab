@@ -36,7 +36,9 @@ function fixture(t, protocol) {
     }
     const tool_calls = calls.map(({ index, id, name }) => ({ index, id, function: { name, arguments: '{}' } }));
     const event = { choices: [{ index: 0, delta: { tool_calls }, finish_reason: 'tool_calls' }] };
-    return new Response('data: ' + JSON.stringify(event) + '\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    const trailer = { choices: [], usage: { prompt_tokens: 120, completion_tokens: 7 } };
+    return new Response([event, trailer].map(item => 'data: ' + JSON.stringify(item) + '\n\n').join(''),
+      { headers: { 'content-type': 'text/event-stream' } });
   });
   const contents = [{ role: 'user', parts: [{ text: 'fixture' }] }];
   return async (tools, calls, toolConfig) => {
@@ -81,6 +83,12 @@ for (const protocol of ['chat', 'responses', 'subscription']) {
     assert.doesNotMatch(denied.body, /functionCall/);
     assert.equal(denied.result.unofferedCalls, 1);
     assert.deepEqual(denied.result.phaseTools, { blockedExit: 1 });
+    if (protocol === 'chat') {
+      assert.equal(denied.result.usageReports, 1);
+      assert.equal(denied.result.usage.promptTokenCount, 120);
+      assert.equal(denied.result.usage.outputTokenCount, 7);
+      assert.doesNotMatch(denied.body, /usageMetadata/);
+    }
     const transition = await send(declare(['enter_plan_mode']), ['enter_plan_mode']);
     assert.deepEqual(transition.names, ['enter_plan_mode']);
     assert.deepEqual(transition.result.phaseTools, { enter: 1 });

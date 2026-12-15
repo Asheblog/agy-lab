@@ -52,10 +52,13 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools } = {}
   const said = [];
   const rejected = [];
   let dropped = 0;
+  let blocked = false;
   return {
     rejected,
     get dropped() { return dropped; },
+    get blocked() { return blocked; },
     screen(chunk) {
+      if (blocked) return;
       const candidate = chunk.candidates?.[0];
       if (!candidate) return chunk;
       const parts = candidate.content?.parts || [];
@@ -73,11 +76,12 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools } = {}
         dropped += unoffered.length;
         return { ...chunk, candidates: [{ ...candidate, content: { ...candidate.content, parts: filterOfferedParts(parts, permits) } }] };
       }
-      // A call invented by a provider with no cached superset to correct
-      // must not trigger a new billable generation or reach a native hook.
+      // Chat usage can arrive after the tool finish. Let the provider reader
+      // collect it without forwarding any more chunks or allowing a retry.
       if (!mayCorrect) {
         dropped += unoffered.length;
-        throw new Error('模型只返回了本轮未提供的工具，已停止执行。');
+        blocked = true;
+        return;
       }
       // Only unoffered calls: the reply goes on after Lab's answer, so its finish is held.
       said.push(...structuredClone(kept));

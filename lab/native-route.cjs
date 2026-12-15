@@ -75,7 +75,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
     try {
       const outcome = await generate({
         ...options, request,
-        canRetryStream: stream.canRetryStream,
+        canRetryStream: () => !reply.blocked && stream.canRetryStream(),
         onPost: () => {
           flushAttemptUsage();
           result.postAttempts++;
@@ -109,6 +109,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
       const unoffered = reply.rejected.length + reply.dropped;
       if (unoffered) result.unofferedCalls = (result.unofferedCalls || 0) + unoffered;
     }
+    if (reply.blocked) throw new Error('模型只返回了本轮未提供的工具，已停止执行。');
     if (!reply.rejected.length) return;
     if (result.generations >= maxGenerations) throw new Error('模型多次调用本轮未提供的工具，已停止自动续写。');
     request = reply.continued(request);
