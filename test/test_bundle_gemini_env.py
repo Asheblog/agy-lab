@@ -59,7 +59,7 @@ class GeminiEnvironmentPatchTest(unittest.TestCase):
     def test_registered_templates_preserve_lengths_and_share_getenv_callee(self):
         supported = {
             (*target, version) for target, versions in gemini.STORAGE_LAYOUTS.items()
-            for version in ("2.38.0", "2.39.0", "2.40.0") if version in versions
+            for version in versions if tuple(map(int, version.split("."))) >= (2, 38, 0)
         }
         self.assertEqual(set(gemini.ENV_LOADS), supported)
         self.assertEqual(tuple(map(len, gemini.LAB_NAMES)), tuple(map(len, gemini.NATIVE_NAMES)))

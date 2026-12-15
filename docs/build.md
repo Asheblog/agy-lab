@@ -18,11 +18,14 @@
 
 | 版本 | Linux x64 语言服务（WSL / SSH 用） | Linux x64 桌面原版包 |
 | --- | --- | --- |
+| `2.41.1` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/linux-x64/Antigravity.tar.gz) |
 | `2.40.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/linux-x64/Antigravity.tar.gz) |
 | `2.39.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/linux-x64/Antigravity.tar.gz) |
 | `2.38.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/linux-x64/Antigravity.tar.gz) |
 | `2.37.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz) |
 | `2.36.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz) |
+
+ARM64 `2.41.1`：[Linux ARM64 语言服务](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/unsigned/language_server-linux-arm64) · [Linux ARM64 桌面原版包](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/linux-arm/Antigravity.tar.gz)。
 
 ARM64 `2.40.0`：[Linux ARM64 语言服务](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/unsigned/language_server-linux-arm64) · [Linux ARM64 桌面原版包](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/linux-arm/Antigravity.tar.gz)。
 
@@ -48,7 +51,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-serv
 
 ### Windows x64 / ARM64
 
-需要对应架构的原版 Windows Antigravity 安装目录；ARM64 支持 `2.39.0` 和 `2.40.0`。输出免安装目录 `dist\Antigravity Lab\`：
+需要对应架构的原版 Windows Antigravity 安装目录；ARM64 支持 `2.39.0`、`2.40.0` 和 `2.41.1`。输出免安装目录 `dist\Antigravity Lab\`：
 
 ```powershell
 # 基础构建
@@ -101,7 +104,7 @@ python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-La
 ```
 
 - **中文与 Powertools 资源**：默认内嵌仓库旁 `agy汉化补丁`（或 `AGY_LAB_ZH_PROJECT` / `--zh-project`）与 `build/source/agy-powertools`（或仓库旁 `agy-powertools`、`AGY_LAB_POWERTOOLS_PROJECT` / `--powertools-project`，可加 `--no-powertools` 省略）。发布包仅接受已登记摘要的 Powertools 源码，同次发布的三个桌面包须统一内嵌或省略；本地 `--powertools <目录>` 构建仍可使用自选检出。发布打包用 `--zh-compatible` 列出已验证独立汉化的原版版本（安装器与更新清单共用）。
-- **SSH 语言服务**：标准版与 Google 导入版需要 `build/source/linux-server-2.40.0/language_server-linux-x64`（或 `AGY_LAB_LINUX_SERVER` / `--linux-server`）；如有同版本 `language_server-linux-arm64`，默认一并内嵌，也可通过 `AGY_LAB_LINUX_SERVER_ARM64` / `--linux-server-arm64` 指定。均按登记哈希核验；精简版传 `--no-ssh`。
+- **SSH 语言服务**：标准版与 Google 导入版需要 `build/source/linux-server-2.41.1/language_server-linux-x64`（或 `AGY_LAB_LINUX_SERVER` / `--linux-server`）；如有同版本 `language_server-linux-arm64`，默认一并内嵌，也可通过 `AGY_LAB_LINUX_SERVER_ARM64` / `--linux-server-arm64` 指定。均按登记哈希核验；精简版传 `--no-ssh`。
 - **Google RT / JSON 导入配置**：默认构建不启用（界面隐藏入口）。需要时将获准随桌面应用分发且与 RT 签发/原生续期一致的 Google **installed** 客户端 JSON 放入 `build/source/google-oauth-client.json`（或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`），打包时加 `--google-import`。
 
 ---

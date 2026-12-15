@@ -63,10 +63,10 @@ globalThis.callSidebar=x=>sidebar(x);
 globalThis.callNativeMenu=(items,done)=>nativeMenu(items,done);
 }).call(this);`;
 
-async function closedRendererContext() {
+async function closedRendererContext(source = CLOSED_RENDERER) {
   const { injectScopeBridge } = await import('../scripts/powertools_scope_bridge.mjs');
   const context = vm.createContext({});
-  vm.runInContext(injectScopeBridge(CLOSED_RENDERER), context);
+  vm.runInContext(injectScopeBridge(source), context);
   return context;
 }
 
@@ -74,6 +74,13 @@ async function checkBundledScope(libDir, version) {
   const context = await closedRendererContext();
   context.__agyLabManaged = true;
   const bindings = new vm.Script(fs.readFileSync(path.join(libDir, 'native-bindings.js'), 'utf8'));
+  const localized = await closedRendererContext(CLOSED_RENDERER.replace('CompactTooltipBaseUi', 'CompactTooltip')
+    .replace('See all (', 'type:"show-more" chrome.i18n.getMessage("123")'));
+  bindings.runInContext(localized);
+  const { names: localizedNames } = localized.__agyResolveNativeBindings();
+  assert.equal(localizedNames.Sy, 'tooltip');
+  assert.equal(localizedNames.sidebarItems, 'sidebar');
+  assert.equal(typeof localized.__agyScopeHooks.sidebar, 'function');
   const hostSource = fs.readFileSync(path.join(libDir, 'native-host.mjs'), 'utf8');
   const cleanup = hostSource.match(/if\(!globalThis\.__agyLabManaged\)\{try\{delete globalThis\.__agyScopeExports;\}catch\{\}\}/g);
   assert.equal(cleanup?.length, 2, 'both success and failure must keep build-time bindings');

@@ -217,6 +217,7 @@ def patch_trigger_button(source):
 def _build_orchestrator_row_replacement(m, exec_var, pick_var):
     original = m[0]
     row_label = m["rowLabel"]
+    fallback = m["localized"] or m["fallback"]
     is_def = m["isDef"]
     plan = m["plan"]
     cur_plan = m["curPlan"]
@@ -241,7 +242,7 @@ def _build_orchestrator_row_replacement(m, exec_var, pick_var):
         f'agyPlanText={cur_plan}<0?"Unavailable":{plan_opt}?{fmt}({plan_opt},{plan_idx},{hide}):"",'
         f'agyExecText=agyLabExec<0?"Unavailable":agyExecOpt?{fmt}(agyExecOpt,agyLabExecIdx,{hide}):"";'
         f'{row_label}={is_def}?"Default (Gemini Pro)":'
-        'agyLabOrchestratorLabel(agyPlanText,agyExecText)||"The Orchestrator\'s own planner";'
+        f'agyLabOrchestratorLabel(agyPlanText,agyExecText)||{fallback};'
         f'{on_def}=()=>{{{set_ov}("default");{select_model}({kept})}};'
         f'{m["jsx"]}min-w-56 max-w-80{m["slcOpen"]}'
         f'onPick:{opt}=>{{{set_ov}(agyLabPickRole({pick_var}?.model,"planner",{opt}.value));{select_model}({kept})}},'
@@ -295,13 +296,15 @@ def patch_orchestrator_row(source):
         rf'let (?:{IDENT}={IDENT}\.keptRow,)?(?P<defPlanOpt>{IDENT})=(?P<plan>{IDENT})'
         rf'\.find\({IDENT}=>\s*{IDENT}\.value==={IDENT}\)\?\?(?P<defPlan>{IDENT});'
         rf'(?P<planOpt>{IDENT})=(?P<isDef>{IDENT})\?void 0:(?P=plan)\.find\({IDENT}=>\s*{IDENT}\.value===(?P<curPlan>{IDENT})\)\?\?(?P=defPlanOpt);'
-        rf'(?P<rowLabel>{IDENT})=(?P=isDef)\?"Default \(Gemini Pro\)":(?P=planOpt)\?'
-        rf'(?P<fmt>{IDENT})\((?P=planOpt),(?P<planIdx>{IDENT})(?:,(?P<hide>{IDENT}))?\):"The Orchestrator\x27s own planner";'
+        rf'(?P<rowLabel>{IDENT})=(?:(?P<localized>chrome\.i18n\.getMessage\("\d+"\));(?P=rowLabel)=)?'
+        rf'(?P=isDef)\?"Default \(Gemini Pro\)":(?P=planOpt)\?'
+        rf'(?P<fmt>{IDENT})\((?P=planOpt),(?P<planIdx>{IDENT})(?:,(?P<hide>{IDENT}))?\):'
+        rf'(?P<fallback>(?(localized)(?P=rowLabel)|"The Orchestrator\x27s own planner"));'
         rf'(?P<onDef>{IDENT})=\(\)=>\{{\s*(?P<setOv>{IDENT})\({IDENT}\?"default":{UNSPECIFIED}\);(?P<selectModel>{IDENT})\((?P<kept>{IDENT})\)\}};'
         rf'(?P<jsx>return {IDENT}\.createElement\({IDENT},\{{title:"Orchestrator"\}},.{{0,2200}}?'
         rf'\{{"data-testid":"model-selector-orchestrator-model",.{{0,1200}}?\)\),\s*'
         rf'{IDENT}\.createElement\({IDENT},\{{side:"right",align:"start",className:")min-w-56(?P<slcOpen>"\}},'
-        rf'\s*{IDENT}\.createElement\({IDENT},\{{rows:{IDENT},\s*index:(?P=planIdx),selected:(?P<active>{IDENT})\?\s*(?P=planOpt):void 0,'
+        rf'\s*{IDENT}\.createElement\({IDENT},\s*\{{rows:{IDENT},\s*index:(?P=planIdx),selected:(?P<active>{IDENT})\?\s*(?P=planOpt):void 0,'
         rf'defaultOption:(?P<coord>{IDENT})\?\{{selected:(?P=active)&&(?P=isDef),onPick:(?P=onDef)\}}:void 0,'
         rf'(?:defaultModelOption:(?P=defPlanOpt),)?)'
         rf'onPick:(?P<opt>{IDENT})=>\{{(?P=opt)=(?P=opt)\.value;(?P=setOv)\('
@@ -326,8 +329,9 @@ def patch_role_resolution(source):
     else:
         source = replace_one(
             source,
-            rf'getPrefValue:(?P<key>{IDENT})=>\{{(?=var {IDENT}={IDENT}\.get\((?P=key)\);'
-            rf'if\({IDENT}\)return {IDENT}\.read\({IDENT}\);switch\((?P=key)\)\{{)',
+            rf'getPrefValue:(?P<key>{IDENT})=>\{{(?=var (?P<entry>{IDENT})={IDENT}\.get\((?P=key)\);'
+            rf'(?:if\((?P=entry)\)return {IDENT}\.read\((?P=entry)\);switch\((?P=key)\)\{{'
+            rf'|(?P=entry)\?(?P=key)={IDENT}\.read\((?P=entry)\):\((?P=entry)={IDENT}\?\.get\((?P=key)\)))',
             r'\g<0>if(\g<key>==="agyLabRoleSettingsReady")return a.serverUserConfigReceived;',
             "Orchestrator settings provider",
         )
@@ -341,9 +345,9 @@ def patch_role_resolution(source):
     source = replace_one(
         source,
         rf'if\(n==="default"\)var x=\{{planner:(?P<unspec>{UNSPECIFIED}),executor:(?P=unspec),'
-        rf'defaultPlanner:A,defaultExecutor:B\}};'
+        rf'defaultPlanner:(?P<plan>{IDENT}),defaultExecutor:(?P<exec>{IDENT})\}};'
         rf'else x=(?P<eligible>{IDENT})\(n,y\),x=\{{planner:x!==(?P=unspec)'
-        rf'\?x:(?P=eligible)\(p,y\),executor:(?P=eligible)\(q,z\),defaultPlanner:A,defaultExecutor:B\}}'
+        rf'\?x:(?P=eligible)\(p,y\),executor:(?P=eligible)\(q,z\),defaultPlanner:(?P=plan),defaultExecutor:(?P=exec)\}}'
         rf'\}}x=(?P<pair>{IDENT})\(d,x\)',
         lambda m: (
             'var agyPick=agyLabParsePick(n);'
@@ -352,11 +356,12 @@ def patch_role_resolution(source):
             'const agyPlanner=agyPick.planner||p,agyExecutor=agyPick.executor||q;'
             f'if((agyPlanner&&!{m["eligible"]}(agyPlanner,y))||(agyExecutor&&!{m["eligible"]}(agyExecutor,z)))return null;'
             '}'
-            f'if(agyPick.isDefault)var x={{planner:{m["unspec"]},executor:{m["unspec"]},defaultPlanner:A,defaultExecutor:B}};'
+            f'if(agyPick.isDefault)var x={{planner:{m["unspec"]},executor:{m["unspec"]},'
+            f'defaultPlanner:{m["plan"]},defaultExecutor:{m["exec"]}}};'
             f'else{{let agyP={m["eligible"]}(agyPick.planner,y),agyE={m["eligible"]}(agyPick.executor,z),'
             f'agyExec=agyE!=={m["unspec"]}?agyE:{m["eligible"]}(q,z);'
             f'x={{planner:agyP!=={m["unspec"]}?agyP:{m["eligible"]}(p,y),'
-            f'executor:agyExec,defaultPlanner:A,defaultExecutor:B}}}}'
+            f'executor:agyExec,defaultPlanner:{m["plan"]},defaultExecutor:{m["exec"]}}}}}'
             f'}}x={m["pair"]}(d,x);'
             'if(!agyPick.isDefault&&x){x=agyLabExecutionPair(x,r);if(x===null)return null;}'
             'if(!agyPick.isDefault&&!x&&(agyPick.planner||agyPick.executor||p||q))return null'
@@ -413,7 +418,13 @@ def patch_sends(source):
                      rf'(?=(?:![^;]{{1,210}}?\?void 0:|{IDENT}\?)`The selected )')
     modern_reason = (config_prefix + rf'.{{0,2000}}?,\s*{IDENT}='
                      rf'(?={IDENT}\?(?:{IDENT}|"[^"]+"):\s*[^\n;]{{0,220}}"The models of this machine are still loading\.")')
+    # 2.41 localizes the loading reason before combining it with workspace restrictions.
+    localized_reason = (config_prefix + rf'.{{0,1700}}?,(?P<loading>{IDENT})=chrome\.i18n\.getMessage\("\d+"\),'
+                        rf'[^;]{{0,480}}?,\s*{IDENT}=(?={IDENT}\?{IDENT}:{IDENT}\?{IDENT}:{IDENT}\?\?{IDENT}'
+                        rf'\?\?\({IDENT}\?(?P=loading):void 0\),\{{dismissed:)')
     pattern = legacy_reason if re.search(legacy_reason, source) else modern_reason
+    if not re.search(pattern, source, re.S):
+        pattern = localized_reason
     return replace_one(
         source, pattern, r'\g<0>\g<config>===null?agyLabRoleMessage:', "composer disabled reason", flags=re.S,
     )

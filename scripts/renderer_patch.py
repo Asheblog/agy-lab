@@ -9,6 +9,7 @@ import sys
 import zlib
 from pathlib import Path
 
+from bundle_gemini_layouts import LAYOUTS as GEMINI_LAYOUTS
 from renderer_gemini import patch_gemini_models
 from renderer_roles import patch_source as patch_orchestrator, replace_one
 
@@ -39,7 +40,7 @@ def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False):
     if '"data-testid":"context-usage-indicator"' in source:
         source = replace_one(
             source,
-            r'(\{asChild:!0\})(,[\w$]+\.createElement\([\w$]+,\{[^}]{0,160}'
+            r'(\{asChild:!0\})(,[\w$]+\.createElement\([\w$]+,\s*\{[^}]{0,160}'
             r'"data-testid":"context-usage-indicator")',
             r'{asChild:!0,openOnHover:!0,delay:250,closeDelay:150}\2',
             "context and quota indicator hover",
@@ -85,7 +86,7 @@ def find_renderer(binary):
 
 def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_scope_bridge=False):
     # The local Hub owns the key setting. SSH and WSL servers do not get a desktop REST client.
-    local_gemini = version in ("2.38.0", "2.39.0", "2.40.0")
+    local_gemini = (platform, arch, version) in GEMINI_LAYOUTS
     if local_gemini:
         from bundle_gemini_env import patch_gemini_env
         from bundle_gemini_exec import patch_gemini_executor

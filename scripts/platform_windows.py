@@ -12,7 +12,7 @@ from pathlib import Path
 
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
-    ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2400_ASAR_SHA256,
+    ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2400_ASAR_SHA256, ANTIGRAVITY_2411_ASAR_SHA256,
     ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
     DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES,
     assert_ui_exclusive, bundle_chinese, bundle_powertools, extract_zip_safely,
@@ -32,6 +32,7 @@ DEFAULT_SOURCE = LOCAL_APP_DATA / "Programs" / "antigravity"
 DEFAULT_ARCHIVE = PROJECT_ROOT / "build" / "source" / "electron-v44.9.1-win32-x64.zip"
 DEFAULT_OUTPUT = PROJECT_ROOT / "dist" / DISPLAY_NAME
 EXPECTED_ELECTRON_VERSION = "44.9.1"
+WINDOWS_HELPER_SHA256 = json.loads((PROJECT_ROOT / "lab" / "windows-helper-hashes.json").read_text(encoding="utf-8"))
 # Digests recorded from installation trees produced by signature-valid Google LLC
 # NSIS installers. The installed executables themselves are unsigned, so these
 # hashes are the build-time provenance boundary together with the exact patch anchors.
@@ -63,7 +64,10 @@ WINDOWS_INPUT_SHA256 = {
     "2.40.0": {
         "app.asar": ANTIGRAVITY_2400_ASAR_SHA256,
         "bin/language_server.exe": "9120f81fc34ad378eabe75d378384c25397c9d8c1a58cc0de1538afad9e49489",
-        "bin/agy-desktop-helper.exe": "125fd887bcfa15de22b4c909b4c64f2b05f912f593b2e7e98b41354b94c07a4e",
+    },
+    "2.41.1": {
+        "app.asar": ANTIGRAVITY_2411_ASAR_SHA256,
+        "bin/language_server.exe": "2785daf651946782e1831d1ca6e4ad27ade7ce709c6a31a6cdfd430d3259f9e8",
     },
 }
 WINDOWS_ARM64_INPUT_SHA256 = {
@@ -75,7 +79,17 @@ WINDOWS_ARM64_INPUT_SHA256 = {
         "app.asar": ANTIGRAVITY_2400_ASAR_SHA256,
         "bin/language_server.exe": "e085df637f406fe0c30182abda092be5bd073d4b3ccaf766f8882d449cdd1935",
     },
+    "2.41.1": {
+        "app.asar": ANTIGRAVITY_2411_ASAR_SHA256,
+        "bin/language_server.exe": "1040e54b487821d914c77b82e2ee54526c6821c1cfe49978bef950d6ebee0eb2",
+    },
 }
+# The updater uses this same inventory to wait for all native helpers before rebuilding.
+for _version, _architectures in WINDOWS_HELPER_SHA256.items():
+    for _arch, _helpers in _architectures.items():
+        _inputs = {"x64": WINDOWS_INPUT_SHA256, "arm64": WINDOWS_ARM64_INPUT_SHA256}[_arch]
+        _inputs[_version].update({f"bin/{name}": digest for name, digest in _helpers.items()})
+
 WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.35.1": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.35.2": ANTIGRAVITY_UNPACKED_TREE_SHA256,
@@ -84,6 +98,7 @@ WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.38.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.39.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.40.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
+    "2.41.1": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 
@@ -288,11 +303,10 @@ def build(
         if default_app.exists():
             default_app.unlink()
         (resources / "bin").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(original_server, resources / "bin" / "language_server.exe")
         inputs = WINDOWS_INPUT_SHA256 if arch == "x64" else WINDOWS_ARM64_INPUT_SHA256
-        helper = "bin/agy-desktop-helper.exe"
-        if helper in inputs[version]:
-            shutil.copy2(original_resources / helper, resources / helper)
+        for relative in inputs[version]:
+            if relative.startswith("bin/"):
+                shutil.copy2(original_resources / relative, resources / relative)
 
         # A portable x64 build can run under emulation on Windows ARM64. The
         # runtime selects the server that matches the chosen WSL distro.

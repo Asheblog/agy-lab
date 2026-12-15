@@ -13,9 +13,11 @@ const { applyProxyEnv } = require('./proxy-config.cjs');
 
 const FILE_STORAGE_READY = 'Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set';
 const LEGACY_FILE_STORAGE_READY = 'Using file-based token storage because SSH session detected';
-const FILE_ONLY_VERSIONS = new Set(['2.36.0', '2.37.0', '2.38.0', '2.39.0', '2.40.0']);
+const PINNED_FILE_VERSIONS = new Set(['2.36.0', '2.37.0', '2.38.0', '2.39.0', '2.40.0']);
+const H2C_FILE_VERSIONS = new Set(['2.41.1']);
 const LEGACY_VERSIONS = new Set(['2.35.1', '2.35.2']);
 const HTTPS_READY = /listening on \w+ port at (\d+) for HTTPS\b/i;
+const HTTP_READY = /listening on \w+ port at (\d+) for HTTP\b/i;
 function accountError(message, properties) {
   return Object.assign(new Error(message), { renewalHint: message }, properties);
 }
@@ -54,7 +56,7 @@ function isolatedEnvironment(home, csrf, legacyFileMode, inherited) {
   };
 }
 
-function waitForIsolatedServer(child, signal, fileStorageMessage) {
+function waitForIsolatedServer(child, signal, fileStorageMessage, portPattern) {
   return new Promise((resolve, reject) => {
     let port;
     let fileStorage = false;
@@ -64,7 +66,7 @@ function waitForIsolatedServer(child, signal, fileStorageMessage) {
     child.once('exit', abort);
     const onLine = line => {
       if (line.includes(fileStorageMessage)) fileStorage = true;
-      const match = HTTPS_READY.exec(line);
+      const match = portPattern.exec(line);
       if (match) port = Number(match[1]);
       if (fileStorage && port) {
         signal.removeEventListener('abort', abort);
@@ -76,13 +78,19 @@ function waitForIsolatedServer(child, signal, fileStorageMessage) {
   });
 }
 
-async function nativeAccountRequest(method, port, csrf, signal) {
+function openAccountSession(port, useH2c) {
+  const host = '127.0.0.1';
+  // 2.41 uses HTTP/2 on loopback and no longer ships the HTTPS certificate module.
+  if (useH2c) return http2.connect(`http://${host}:${port}`);
   const { createPinnedConnection } = require('../actuator/nodeTransport');
   const { PINNED_LS_CERTS_PEM } = require('../actuator/pinnedLsCert');
-  const host = '127.0.0.1';
-  const session = http2.connect(`https://${host}:${port}`, {
+  return http2.connect(`https://${host}:${port}`, {
     createConnection: () => createPinnedConnection({ host, port, pinnedCertsPem: PINNED_LS_CERTS_PEM }),
   });
+}
+
+async function nativeAccountRequest(method, useH2c, port, csrf, signal) {
+  const session = openAccountSession(port, useH2c);
   try {
     const stream = session.request({
       ':method': 'POST', ':path': '/exa.language_server_pb.LanguageServerService/' + method, 'content-type': 'application/json',
@@ -182,9 +190,9 @@ function checkReportedScopes(auth) {
   }
 }
 
-function createNativeRenewal({ userData, executable, args, legacyFileMode = false,
-  requestStatus = nativeAccountRequest.bind(null, 'GetAuthStatus'),
-  requestUserStatus = nativeAccountRequest.bind(null, 'GetUserStatus'),
+function createNativeRenewal({ userData, executable, args, legacyFileMode = false, useH2c = false,
+  requestStatus = nativeAccountRequest.bind(null, 'GetAuthStatus', useH2c),
+  requestUserStatus = nativeAccountRequest.bind(null, 'GetUserStatus', useH2c),
   verifyProfile = verifyRenewedGoogleProfile, timeoutMs = 30000, resolveProxyEnv }) {
   return async (refreshToken, { savedProfile, onRotation }) => {
     const env = inheritedEnvironment();
@@ -221,7 +229,7 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
       child.stdin.on('error', () => { /* Process exit may close the liveness pipe first. */ });
       let staged = false;
       try {
-        const port = await waitForIsolatedServer(child, signal, storageMessage);
+        const port = await waitForIsolatedServer(child, signal, storageMessage, useH2c ? HTTP_READY : HTTPS_READY);
         if (unified) {
           await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
           await fs.writeFile(path.join(root, '.agy-lab', 'agy-lab-001-unified-session'), '', { mode: 0o600 });
@@ -282,15 +290,16 @@ function refreshWithLanguageServer(refreshToken, options) {
   const { app } = require('electron');
   const ideVersion = app.getVersion();
   const legacyFileMode = LEGACY_VERSIONS.has(ideVersion);
+  const useH2c = H2C_FILE_VERSIONS.has(ideVersion);
   // Start only builds whose native desktop auth client honors the file-only switch.
-  if (!FILE_ONLY_VERSIONS.has(ideVersion) && !legacyFileMode) {
+  if (!PINNED_FILE_VERSIONS.has(ideVersion) && !useH2c && !legacyFileMode) {
     throw new Error('当前语言服务不支持隔离续期，请重新登录目标 Google 账号。');
   }
   const { LS_BINARY } = require('../languageServer.js');
   const { baseLsArgs, LS_CLOUD_CODE_ENDPOINT } = require('../lsDefaults.js');
-  const args = baseLsArgs({ ideVersion, httpsServerPort: 0, appDataDir: 'agy-lab' });
+  const args = baseLsArgs({ ideVersion, httpsServerPort: 0, ...(useH2c && { httpServerPort: 0 }), appDataDir: 'agy-lab' });
   return createNativeRenewal({
-    userData: app.getPath('userData'), executable: LS_BINARY, args, legacyFileMode,
+    userData: app.getPath('userData'), executable: LS_BINARY, args, legacyFileMode, useH2c,
     resolveProxyEnv: env => require('./proxy-desktop.cjs').languageServerProxyEnv({ env, cloudEndpoint: LS_CLOUD_CODE_ENDPOINT }),
   })(refreshToken, options);
 }

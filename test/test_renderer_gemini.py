@@ -115,3 +115,27 @@ class GeminiRendererTest(unittest.TestCase):
     def test_refuses_partial_integration_after_a_host_change(self):
         with self.assertRaisesRegex(RuntimeError, "Gemini request settings"):
             patch_gemini_models(SOURCE.replace("q&&p", "p&&q"))
+
+    def test_2411_preserves_manual_refresh_and_uses_cached_catalogue_for_lab(self):
+        source = SOURCE.replace(
+            "getUserStatus:async()=>g(u=>u.getUserStatus(Dc(Afa,{})))",
+            "getUserStatus:async v=>g(x=>x.getUserStatus(Dc(Afa,v?.forceRefresh?{forceRefresh:!0}:{})))",
+        ).replace("l(await k(a.getUserStatus()))", "l(await k(true?a.getUserStatus({forceRefresh:!0}):a.getUserStatus()))")
+        source = source.replace("lookup(d,a,b,c)", "lookup(d,a,b,c,!0)").replace(
+            "v=(0,F.useMemo)(()=>{if(q&&p){var D=k?.customModels?k.customModels[p]:void 0;return D}},[q,p,k])",
+            "u=(0,F.useMemo)(()=>{if(q&&p)return lookupInfo(p,{customModels:k})},[q,p,k])",
+        ).replace("customModelInfoOverride:v", "customModelInfoOverride:u")
+        source = source.replace('const message="Using your Gemini API key";',
+            'let message,manage;true&&(message=chrome.i18n.getMessage("1"),manage=chrome.i18n.getMessage("2"));'
+            'const marker="model-selector-api-key-note";')
+        scenario = CHECK.replace("const state={}", """const chrome={i18n:{getMessage:()=>"Using your Gemini API key"}};
+const state={}""").replace("const result=await status", """
+ const calls=[];
+ const primary=service(fn=>fn({getUserStatus:async opts=>{calls.push(opts);return {userStatus}}}));
+ await primary.getUserStatus();
+ await status(primary);
+ assert.deepEqual(calls,[{},{forceRefresh:true}]);
+ const result=await status""")
+        result = subprocess.run(["node", "-"], input=patch_gemini_models(source) + scenario,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)

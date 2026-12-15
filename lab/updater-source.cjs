@@ -10,6 +10,7 @@ const { promisify } = require('node:util');
 const { createHash } = require('node:crypto');
 const { compareVersions, downloadVerifiedFile, extractZipSafely, releaseHasLinuxServer } = require('./update-core.cjs');
 const LINUX_SERVER_HASHES = require('./linux-server-hashes.json');
+const WINDOWS_HELPER_HASHES = require('./windows-helper-hashes.json');
 
 const execFileAsync = promisify(execFile);
 const DISPLAY_NAME = 'Antigravity Lab';
@@ -295,10 +296,15 @@ function statToken(file, optional = false) {
 }
 
 function windowsDesktopHelperToken(resources, version, arch) {
-  // The Windows x64 2.40.0 source adds this input to WINDOWS_INPUT_SHA256.
-  if (version !== '2.40.0' || arch !== 'x64') return '';
-  const helper = path.join(resources, 'bin', 'agy-desktop-helper.exe');
-  return detectBinaryArch(helper, 'win32') === 'x64' ? statToken(helper) : null;
+  const tokens = [];
+  for (const name of Object.keys(WINDOWS_HELPER_HASHES[version]?.[arch] ?? {})) {
+    const helper = path.join(resources, 'bin', name);
+    if (detectBinaryArch(helper, 'win32') !== arch) return null;
+    const token = statToken(helper);
+    if (!token) return null;
+    tokens.push(token);
+  }
+  return tokens.join('|');
 }
 
 function fingerprintOfficialSource(sourcePath, platform = process.platform, expectedVersion = null) {

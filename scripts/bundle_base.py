@@ -22,6 +22,7 @@ ANTIGRAVITY_2370_ASAR_SHA256 = "7781b2aa00300902a2a3e2e5f6722eedc32216c290f426b4
 ANTIGRAVITY_2380_ASAR_SHA256 = "2c503f76478789fdb3eb6d50fbcaa679ce3ad953fe7ac2c08a93d368981ef192"
 ANTIGRAVITY_2390_ASAR_SHA256 = "5648860bfb7c4ed5fca02c94a1f5bc3b373efd906c9b91f11eeab5b605610677"
 ANTIGRAVITY_2400_ASAR_SHA256 = "2b9919d7afadf9209fecbdff9ec967cd601a68fc562a14521ad866a99270e396"
+ANTIGRAVITY_2411_ASAR_SHA256 = "e9b27e4583b0809d7a9b209b09553bb65b31beb0e8b9ebc1857ca0a85fe1f123"
 ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
 ANTIGRAVITY_2390_UNPACKED_TREE_SHA256 = "0c0da4f744eac2a9fa844fd0515382d325f276d5186c4e12b243de85f6b9df89"
 # Visible name only: the profile, keychain entries and URL scheme keep the "AGY Lab" identity.
@@ -347,10 +348,15 @@ try {
         tray_comment = "// The app menu bar isn't reachable on Windows (hidden title bar), so"
         dynamic_tray = f"                }});\n                {tray_comment}"
         if linux_desktop and dynamic_tray in source:
-            sync_init = "        if (!traySettingChangedDuringInit) {\n            syncTray(initialRunInBackground);\n        }"
-            source = replace_once(
-                source, sync_init,
-                sync_init + "\n        require('./lab/main.cjs').linuxDesktopAction.ready();",
+            # 2.41 also refreshes the tray on computer activity. Only the initial
+            # refresh marks startup complete, even when the tray stays hidden.
+            initial_syncs = (
+                "        if (!traySettingChangedDuringInit) {\n            syncTray(initialRunInBackground);\n        }",
+                "        computerTrayActive = (0, computer_1.isComputerTrayActive)();\n        refreshTray();",
+            )
+            source = replace_variant(
+                source, [(sync, sync + "\n        require('./lab/main.cjs').linuxDesktopAction.ready();")
+                         for sync in initial_syncs],
                 "Linux desktop action readiness after tray initialization",
             )
         return replace_variant(source, (

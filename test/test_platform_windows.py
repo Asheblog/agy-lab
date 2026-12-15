@@ -69,6 +69,12 @@ class WindowsVersionTablesTest(unittest.TestCase):
         self.assertEqual(x64["app.asar"], arm64["app.asar"])
         self.assertIn("2.40.0", WINDOWS_UNPACKED_TREE_SHA256)
 
+    def test_2411_registers_rtc_and_desktop_helper_on_x64_only(self):
+        common = {"app.asar", "bin/language_server.exe"}
+        self.assertEqual(set(WINDOWS_ARM64_INPUT_SHA256["2.41.1"]), common)
+        self.assertEqual(set(WINDOWS_INPUT_SHA256["2.41.1"]),
+                         common | {"bin/agy-desktop-helper.exe", "bin/agy-desktop-rtc.exe"})
+
 
 class InstallerSubjectTest(unittest.TestCase):
     def test_accepts_exact_google_llc_organization(self):
@@ -214,11 +220,11 @@ class WindowsSourceTest(unittest.TestCase):
 
 
 class WindowsHelperBuildTest(unittest.TestCase):
-    def test_build_copies_only_the_registered_verified_helper(self):
+    def test_build_copies_only_the_registered_verified_executables(self):
         dist = Path(__file__).resolve().parents[1] / "dist"
         dist.mkdir(exist_ok=True)
         for arch, machine in (("x64", 0x8664), ("arm64", 0xAA64)):
-            with self.subTest(arch=arch), tempfile.TemporaryDirectory(prefix="test-win-240-", dir=dist) as tmp:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory(prefix="test-win-2411-", dir=dist) as tmp:
                 root = Path(tmp)
                 source = root / "source"
                 write_fixture(source, "Antigravity.exe", b"official")
@@ -226,6 +232,7 @@ class WindowsHelperBuildTest(unittest.TestCase):
                 files = {"app.asar": b"archive", "bin/language_server.exe": minimal_pe(machine)}
                 if arch == "x64":
                     files["bin/agy-desktop-helper.exe"] = b"verified helper"
+                    files["bin/agy-desktop-rtc.exe"] = b"verified rtc"
                 for name, contents in files.items():
                     write_fixture(resources, name, contents)
                 write_fixture(resources, "app.asar.unpacked/nested/file.bin", b"unpacked")
@@ -238,7 +245,7 @@ class WindowsHelperBuildTest(unittest.TestCase):
                     if args[1] == "extract":
                         app = Path(args[3])
                         app.mkdir()
-                        (app / "package.json").write_text('{"version":"2.40.0"}', encoding="utf-8")
+                        (app / "package.json").write_text('{"version":"2.41.1"}', encoding="utf-8")
                     else:
                         Path(args[3]).write_bytes(b"repacked")
 
@@ -248,8 +255,8 @@ class WindowsHelperBuildTest(unittest.TestCase):
 
                 table = "WINDOWS_INPUT_SHA256" if arch == "x64" else "WINDOWS_ARM64_INPUT_SHA256"
                 with ExitStack() as stack:
-                    stack.enter_context(patch.object(platform_windows, table, {"2.40.0": hashes}))
-                    stack.enter_context(patch.object(platform_windows, "WINDOWS_UNPACKED_TREE_SHA256", {"2.40.0": unpacked_tree_digest()}))
+                    stack.enter_context(patch.object(platform_windows, table, {"2.41.1": hashes}))
+                    stack.enter_context(patch.object(platform_windows, "WINDOWS_UNPACKED_TREE_SHA256", {"2.41.1": unpacked_tree_digest()}))
                     stack.enter_context(patch.object(platform_windows, "find_asar", return_value=["asar"]))
                     stack.enter_context(patch.object(platform_windows, "run", side_effect=run))
                     stack.enter_context(patch.object(platform_windows, "extract_zip_safely", side_effect=extract))
@@ -257,10 +264,8 @@ class WindowsHelperBuildTest(unittest.TestCase):
                                  "patch_desktop_renderer", "strip_pe_signature", "write_build_info"):
                         stack.enter_context(patch.object(platform_windows, name))
                     platform_windows.build(source, archive, checksums, output)
-                result = output / "resources/bin/agy-desktop-helper.exe"
-                self.assertEqual(result.exists(), arch == "x64")
-                if arch == "x64":
-                    self.assertEqual(result.read_bytes(), b"verified helper")
+                binaries = {item.name: item.read_bytes() for item in (output / "resources/bin").glob("*.exe")}
+                self.assertEqual(binaries, {Path(name).name: data for name, data in files.items() if name.startswith("bin/")})
 
 
 class UnpackedTreeHashTest(unittest.TestCase):

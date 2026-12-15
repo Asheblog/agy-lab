@@ -222,6 +222,28 @@ test('Windows x64 2.40.0 source is ready only after the desktop helper is copied
   assert.notEqual(fingerprint(x64), first);
 });
 
+test('Windows 2.41.1 also waits for the matching x64 RTC executable and tracks its replacement', async t => {
+  const root = makeTempDir(t);
+  const version = '2.41.1';
+  const source = path.join(root, 'x64');
+  const arm = path.join(root, 'arm64');
+  makeOfficialSource(source, 'win32', 'x64', version);
+  makeOfficialSource(arm, 'win32', 'arm64', version);
+  const fingerprint = dir => sourceMod.fingerprintOfficialSource(dir, 'win32', version);
+  assert.ok(fingerprint(arm));
+  const bin = path.join(source, 'resources', 'bin');
+  fs.writeFileSync(path.join(bin, 'agy-desktop-helper.exe'), binaryHeader('win32', 'x64'));
+  const rtc = path.join(bin, 'agy-desktop-rtc.exe');
+  assert.equal(await sourceMod.inspectOfficialSource(source, 'win32'), null);
+  fs.writeFileSync(rtc, binaryHeader('win32', 'arm64'));
+  assert.equal(fingerprint(source), null);
+  fs.writeFileSync(rtc, binaryHeader('win32', 'x64'));
+  const ready = fingerprint(source);
+  assert.ok(ready);
+  fs.appendFileSync(rtc, 'updated');
+  assert.notEqual(fingerprint(source), ready);
+});
+
 test('source discovery prefers the installed architecture and retains a mismatch as fallback', async t => {
   const root = makeTempDir(t);
   const x64 = path.join(root, 'saved-x64');

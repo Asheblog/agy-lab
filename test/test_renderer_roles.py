@@ -170,7 +170,8 @@ class RendererRolesTest(unittest.TestCase):
     def test_context_indicator_enables_hover_only_on_its_native_trigger(self):
         popovers = """
             const Button$="Button";
-            const context=F.createElement(Trig,{asChild:!0},F.createElement(Button$,{className:"ring","data-testid":"context-usage-indicator"}));
+            const context=F.createElement(Trig,{asChild:!0},F.createElement(Button$,
+              {className:"ring","data-testid":"context-usage-indicator"}));
             const other=F.createElement(Trig,{asChild:!0},F.createElement(Button$,{"data-testid":"other-indicator"}));
         """
         result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST + popovers), """
@@ -234,6 +235,40 @@ class RendererRolesTest(unittest.TestCase):
             console.log(JSON.stringify([invalid.config,invalid.getLiveConfig(),valid.config]));
         """)
         self.assertEqual(result, [None, None, {"revision": 1, "planModel": 532, "executionModel": 1202}])
+
+    def test_localized_role_defaults_and_loading_message_survive_2411(self):
+        source = NATIVE_PICKER + MODERN_REQUEST
+        start, end = source.index("function pref("), source.index("const selected=")
+        source = source[:start] + """
+const chrome={i18n:{getMessage:id=>id==="100"?"Loading models":"Native planner"}};
+function pref(key){
+    const a=source,c=localPrefs,h={read:m=>prefs[m]},map=new Map(Object.keys(prefs).map(k=>[k,k]));
+    const service={getPrefValue:l=>{var m=map.get(l);m?l=h.read(m):(m=c?.get(l),l=m);return l}};
+    return service.getPrefValue(key);
+}
+const indicator=localPrefs?.get("contextUsageIndicatorEnabled")==="true";
+""" + source[end:]
+        source = source.replace("A=532,B=525;", "B=532,A=525;").replace(
+            "defaultPlanner:A,defaultExecutor:B", "defaultPlanner:B,defaultExecutor:A")
+        source = source.replace('I=y?"Default', 'I=chrome.i18n.getMessage("101");I=y?"Default').replace(
+            '"The Orchestrator\'s own planner";L=', 'I;L=').replace("PickerMenu,{rows:", "PickerMenu,\n{rows:")
+        source = source.replace(
+            'reason=restricted?otherReason:workspaceReason??(machineLoading?"The models of this machine are still loading.":void 0);',
+            'disabled=false,loading=chrome.i18n.getMessage("100"),empty=void 0,'
+            'reason=restricted?otherReason:disabled?empty:workspaceReason??empty??(machineLoading?loading:void 0),'
+            '{dismissed:done}={};')
+        result = run_renderer(patch_source(source), """
+            prefs={};
+            choose(1205,"executor");
+            const first=send(resolveConfig("local"));
+            machineLoading=true;
+            const loading=composer("local").reason;
+            source.serverUserConfigReceived=false;
+            console.log(JSON.stringify([first,loading,composer("local").reason]));
+        """)
+        self.assertEqual(result[0], {"revision": 1, "planModel": 532, "executionModel": 1205})
+        self.assertEqual(result[1], "Loading models")
+        self.assertIn("Orchestrator Settings", result[2])
 
     def test_modern_live_and_cached_configs_preserve_blocked_roles(self):
         result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """

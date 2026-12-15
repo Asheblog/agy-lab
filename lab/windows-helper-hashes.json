@@ -1,0 +1,13 @@
+{
+  "2.40.0": {
+    "x64": {
+      "agy-desktop-helper.exe": "125fd887bcfa15de22b4c909b4c64f2b05f912f593b2e7e98b41354b94c07a4e"
+    }
+  },
+  "2.41.1": {
+    "x64": {
+      "agy-desktop-helper.exe": "3c2a893c23b6300127b428d0e6992581d677dc1855d6a3cf9ec2c5dcb49a3e79",
+      "agy-desktop-rtc.exe": "c0c667cc4c95dbd1213d349eded871fcdd1fb38e507dcb315c4d8b15bf4e4f9c"
+    }
+  }
+}

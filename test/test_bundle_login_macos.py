@@ -26,6 +26,13 @@ def adrp_add_target(pc, adrp, add):
 def write_fixture(stream, layout):
     """Write a sparse stand-in holding only the bytes the patch checks."""
     stream.write(bytes.fromhex("cffaedfe0c000001"))
+    if layout == MACOS_LAYOUTS["2.41.1"]:
+        stream.seek(0x8877CCC)
+        stream.write(struct.pack("<7I", 1, 28, 57, 256, 1, 260, 9))
+        stream.seek(0x8877CCC + 260 + 7 * 12)
+        stream.write(struct.pack("<6I", 62300124, 44800, 15608, 62372400, 0, 16128))
+        stream.seek(0x8882BCC)
+        stream.write(struct.pack("<I4H", 3, 12, 176, 716, 0))
     natives = _macos_native_offsets(layout)
     for name, offset in natives.items():
         stream.seek(offset)
@@ -72,7 +79,7 @@ class MacLayoutTest(unittest.TestCase):
 
     def test_static_service_and_unified_account_names_point_to_lab_names(self):
         names = {"plugin": b"agy-lab-001.plugins", "byok": b"agy-lab-001.byok"}
-        for version, unified_count in (("2.38.0", 0), ("2.39.0", 1)):
+        for version, unified_count in (("2.38.0", 0), ("2.39.0", 1), ("2.41.1", 1)):
             layout = MACOS_LAYOUTS[version]
             with self.subTest(version=version), tempfile.TemporaryFile() as stream:
                 self.assertEqual({pointer.literal for pointer in layout.pointers}, set(names))
@@ -90,6 +97,18 @@ class MacLayoutTest(unittest.TestCase):
                     adrp, add = struct.unpack("<II", stream.read(8))
                     stream.seek(adrp_add_target(IMAGE_BASE + load.offset, adrp, add) - IMAGE_BASE)
                     self.assertEqual(stream.read(20), b"agy-lab-001-unified\0")
+
+    def test_rejects_changed_unwind_metadata_before_writing_2411_padding(self):
+        layout = MACOS_LAYOUTS["2.41.1"]
+        for offset in (0x8877CCC, 0x8877CCC + 260 + 8 * 12, 0x8882BCC + 6):
+            with self.subTest(offset=hex(offset)), tempfile.TemporaryFile() as stream:
+                write_fixture(stream, layout)
+                stream.seek(offset)
+                stream.write(b"\xff")
+                with self.assertRaisesRegex(ValueError, "unwind"):
+                    patch_macos_layout(stream, layout)
+                stream.seek(layout.cave_offset)
+                self.assertEqual(stream.read(64), bytes(64))
 
     def test_refuses_a_binary_with_an_unlisted_service_name_header(self):
         layout = MACOS_LAYOUTS["2.38.0"]

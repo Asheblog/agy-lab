@@ -239,6 +239,7 @@ class WindowsPEPatchTest(unittest.TestCase):
         for version, layout, expected_unified in (
             ("2.39.0", WINDOWS_X64_LAYOUTS["2.39.0"], {"authclient.NewAuthClient"}),
             ("2.40.0", WINDOWS_X64_LAYOUTS["2.40.0"], {"authclient.NewAuthClient"}),
+            ("2.41.1", WINDOWS_X64_LAYOUTS["2.41.1"], {"authclient.NewAuthClient"}),
             ("1.5.25", WINDOWS_CLI_LAYOUTS["1.5.25"], {"authclient.NewAuthClient"}),
             ("1.5.26", WINDOWS_CLI_LAYOUTS["1.5.26"], {"authclient.NewAuthClient"}),
             ("1.5.27", WINDOWS_CLI_LAYOUTS["1.5.27"], {

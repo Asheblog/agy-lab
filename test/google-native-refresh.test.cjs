@@ -98,7 +98,7 @@ async function nativeSignIns({ accounts, slot }, expiry, metadata = {}) {
   return current;
 }
 
-test('allows the 2.40 native server to enter isolated file-only renewal', () => {
+test('isolated renewal requests the verified native transport for each host version', () => {
   const modulePath = require.resolve('../lab/google-native-refresh.cjs');
   const originalLoad = Module._load;
   const sentinel = new Error('isolated renewal entry verified');
@@ -115,11 +115,47 @@ test('allows the 2.40 native server to enter isolated file-only renewal', () => 
   try {
     assert.throws(() => refreshWithLanguageServer('fixture', {}), error => error === sentinel);
     assert.deepEqual(received, { ideVersion: '2.40.0', httpsServerPort: 0, appDataDir: 'agy-lab' });
+    version = '2.41.1';
+    assert.throws(() => refreshWithLanguageServer('fixture', {}), error => error === sentinel);
+    assert.deepEqual(received, { ideVersion: version, httpsServerPort: 0, httpServerPort: 0, appDataDir: 'agy-lab' });
     version = '2.41.0';
     assert.throws(() => refreshWithLanguageServer('fixture', {}), /不支持隔离续期/);
   } finally {
     Module._load = originalLoad;
   }
+});
+
+test('2.41.1 checks both account endpoints on the isolated HTTP/2 loopback port', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-renew-h2c-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const worker = path.join(directory, 'worker.cjs');
+  fs.writeFileSync(worker, `
+    const assert = require('node:assert/strict');
+    const server = require('node:http2').createServer();
+    const paths = [];
+    server.on('stream', (stream, headers) => {
+      assert.equal(headers[':method'], 'POST');
+      assert.equal(headers['x-codeium-csrf-token'], process.env.ANTIGRAVITY_SERVER_CSRF_TOKEN);
+      paths.push(headers[':path']);
+      stream.resume();
+      stream.respond({ ':status': 200, 'content-type': 'application/json' });
+      if (paths.length === 1) return stream.end(JSON.stringify({ authResult: { hasValidAuth: true } }));
+      assert.deepEqual(paths, ['GetAuthStatus', 'GetUserStatus'].map(name =>
+        '/exa.language_server_pb.LanguageServerService/' + name));
+      stream.end(JSON.stringify({ userStatus: { email: 'old@example.test' } }));
+    });
+    server.listen(0, '127.0.0.1', () => {
+      console.log('${readyLog}');
+      console.log('Listening on random port at 0 for HTTPS');
+      console.log('Listening on random port at ' + server.address().port + ' for HTTP');
+    });
+    process.stdin.on('end', () => server.close()).resume();
+  `);
+  const refresh = createNativeRenewal({ userData: directory, executable: process.execPath,
+    args: [worker], useH2c: true, timeoutMs: 5000 });
+  const savedProfile = profile('old', Date.now() - 60000);
+  const result = await refresh(savedProfile.token.refresh_token, { savedProfile });
+  assert.deepEqual(result, { kind: 'verified-native-session', profile: savedProfile });
 });
 
 test('renews expired and near-expiry native Google accounts before replacing the current slot', async t => {

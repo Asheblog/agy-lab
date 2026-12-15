@@ -236,6 +236,30 @@ MACOS_2_40 = MacLayout(
     pointers=(MacPointer(0x84B4E60, "plugin"), MacPointer(0x84B4E70, "byok")),
 )
 
+MACOS_2_41_1 = MacLayout(
+    cave_offset=0x8883800,
+    native_account_offset=0x3C10300,
+    native_fallback_offset=0x3BAFB71,
+    native_plugin_offset=0x3CBCAAA,
+    native_byok_offset=0x3C8469A,
+    native_unified_offset=0x3CBBD87,
+    loads=(
+        MacLoad(0x1E23078, "60ef00b000000c91610180d2", 0, "account"),
+        MacLoad(0x1E23094, "60ef00b000000c91610180d2", 0, "account"),
+        MacLoad(0x1E230C4, "62ef00b042000c91630180d2", 2, "account"),
+        MacLoad(0x1E231DC, "c8f40090081d3691690280d2", 8, "unified"),
+        MacLoad(0xD71E94, "e37401f063000c91640180d2", 3, "account"),
+        MacLoad(0xD72374, "e37401d063000c91640180d2", 3, "account"),
+        MacLoad(0xD737E8, "e37401b063000c91640180d2", 3, "account"),
+        MacLoad(0xFF4FF8, "e360019063000c91640180d2", 3, "account"),
+        MacLoad(0x1D9FB94, "85f00090a5c42d91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x1DDE66C, "85ee00b0a5c42d91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x1DE71B8, "43ee009063c42d91e40b40b2", 3, "fallback", 4),
+        MacLoad(0xD71AE4, "417a01f021a82a91620280d2", 1, "plugin"),
+    ),
+    pointers=(MacPointer(0x8895160, "plugin"), MacPointer(0x8895170, "byok")),
+)
+
 MACOS_LAYOUTS = {
     "2.35.1": MACOS_2_35,
     "2.35.2": MACOS_2_35,
@@ -244,6 +268,7 @@ MACOS_LAYOUTS = {
     "2.38.0": MACOS_2_38,
     "2.39.0": MACOS_2_39,
     "2.40.0": MACOS_2_40,
+    "2.41.1": MACOS_2_41_1,
 }
 
 
@@ -506,6 +531,35 @@ WINDOWS_X64_LAYOUTS = {
             X64Pointer(0x5018800, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
+    "2.41.1": X64Layout(
+        cave_rva=0x400, account_rva=0x400, fallback_rva=0x40C,
+        plugin_rva=0x415, byok_rva=0x429, unified_rva=0x43A,
+        original_account_rva=0x48AB586, original_fallback_rva=0x484AB09,
+        original_plugin_rva=0x4959A0F, original_byok_rva=0x4920610, original_unified_rva=0x4958CC6,
+        loads=(
+            X64LeaPatch(0x243972C, "488d05531e4702", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x2439756, "488d05291e4702", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x243979A, "488d0de51d4702", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x2439938, "488d1587f35102", "unified", "authclient.NewAuthClient"),
+            X64LeaPatch(0x1025B46, "488d15395a8803", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x1026046, "488d1539558803", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0x1027711, "488d156e3e8803", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x12FA911, "488d156e0c5b03", "account", "sandboxproxy.defaultNeedsAuthCachePath"),
+            X64LeaPatch(0x23A267A, "488d1588844a02", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x23EF0A5, "488d155dba4502", "fallback", "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LeaPatch(0x23F8FC7, "488d153b1b4502", "fallback", "codeassistclient.DefaultTokenFilePath"),
+            X64LeaPatch(0x1025799, "488d1d6f429303", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x23A266E, "48c78424b000000007000000", 8, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x23EF099, "48c784248000000007000000", 8, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LengthPatch(0x23F8FBE, "48c744244007000000", 5, "codeassistclient.DefaultTokenFilePath"),
+        ),
+        pointers=(
+            X64Pointer(0x52A0F30, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            X64Pointer(0x52A0F40, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
 
 
@@ -562,6 +616,32 @@ WINDOWS_ARM64_LAYOUTS = {
         pointers=(
             Arm64Pointer(0x47BD3F0, "plugin", "authstore.newUnscopedPluginAuthStore"),
             Arm64Pointer(0x47BD400, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
+    "2.41.1": Arm64Layout(
+        cave_rva=0xD43B080,
+        native_account_rva=0x3FEB212,
+        native_fallback_rva=0x3F8AB2B,
+        native_plugin_rva=0x4098904,
+        native_byok_rva=0x405FD84,
+        native_unified_rva=0x4097BE1,
+        loads=(
+            Arm64Load(0x20BB6C8, "80f9009000480891610180d2", 0, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x20BB6E4, "80f9009000480891610180d2", 0, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x20BB714, "82f9009042480891630180d2", 2, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x20BB82C, "e8fe009008852f91690280d2", 8, "unified", function="authclient.NewAuthClient"),
+            Arm64Load(0xF6ADF4, "038401b063480891640180d2", 3, "account", function="authstore.pluginFallbackPath"),
+            Arm64Load(0xF6B2D4, "0384019063480891640180d2", 3, "account", function="authstore.geminiAPIKeyFallbackPath"),
+            Arm64Load(0xF6C748, "e38301f063480891640180d2", 3, "account", function="authstore.scopeFilePath"),
+            Arm64Load(0x11EE4D8, "e36f01b063480891640180d2", 3, "account", function="sandboxproxy.defaultNeedsAuthCachePath"),
+            Arm64Load(0x20381D4, "85fa00d0a5ac2c91e60b40b2", 5, "fallback", 6, "codeassistclient.DefaultKeyringMarkerPath"),
+            Arm64Load(0x2076CB0, "a5f80090a5ac2c91e60b40b2", 5, "fallback", 6, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            Arm64Load(0x207F808, "43f800f063ac2c91e40b40b2", 3, "fallback", 4, "codeassistclient.DefaultTokenFilePath"),
+            Arm64Load(0xF6AA44, "618901d021102491620280d2", 1, "plugin", function="authstore.keychainAvailable"),
+        ),
+        pointers=(
+            Arm64Pointer(0x49DE6B0, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            Arm64Pointer(0x49DE6C0, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
 }
@@ -795,6 +875,21 @@ def _pointers_to(data, address):
     return [match.start() for match in pattern.finditer(data) if match.start() % 8 == 0]
 
 
+def _check_macos_2411_padding(stream):
+    # The last compressed __unwind_info page is followed by __eh_frame.
+    # Its 176 entries end at 0x8882E98, before both the executor and storage literals.
+    start = 0x8877CCC
+    stream.seek(start)
+    if stream.read(28) != struct.pack("<7I", 1, 28, 57, 256, 1, 260, 9):
+        raise ValueError("unexpected macOS 2.41.1 unwind header")
+    stream.seek(start + 260 + 7 * 12)
+    if stream.read(24) != struct.pack("<6I", 62300124, 44800, 15608, 62372400, 0, 16128):
+        raise ValueError("unexpected macOS 2.41.1 final unwind index or sentinel")
+    stream.seek(start + 44800)
+    if stream.read(12) != struct.pack("<I4H", 3, 12, 176, 716, 0):
+        raise ValueError("unexpected macOS 2.41.1 compressed unwind page")
+
+
 def patch_macos_layout(stream, layout, literals=STORAGE_LITERALS):
     """Redirect an ARM64 Go binary's credential storage names to `literals` in the cave.
 
@@ -810,6 +905,8 @@ def patch_macos_layout(stream, layout, literals=STORAGE_LITERALS):
     header = stream.read(8)
     if header != bytes.fromhex("cffaedfe0c000001"):
         raise ValueError("expected an ARM64 Mach-O language server")
+    if layout == MACOS_2_41_1:
+        _check_macos_2411_padding(stream)
     stream.seek(layout.cave_offset - 1)
     if stream.read(len(block) + 8) != bytes(len(block) + 8):
         raise ValueError("credential storage literal region is not empty")

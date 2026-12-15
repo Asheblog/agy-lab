@@ -66,17 +66,17 @@ Update with `agy-lab update --check` / `agy-lab update`. For ChatGPT subscriptio
 
 | Platform / Target | Supported Official Versions | Status |
 | --- | --- | --- |
-| **macOS Apple Silicon** | `2.35.1` – `2.40.0` | Verified on real hardware |
-| **macOS Intel** | `2.36.0` – `2.40.0` | Build & Rosetta launch verified; post-login unverified |
-| **Windows x64** | `2.35.1` – `2.40.0` | Build & signed-out launch verified; post-login unverified |
-| **Windows ARM64** | `2.39.0` – `2.40.0` | Experimental (real-device verification pending) |
-| **Windows WSL 2** | x64: `2.36.0` – `2.40.0`; ARM64: `2.39.0` – `2.40.0` | Experimental (Standard / Google Import; ARM64 unverified on real hardware) |
-| **Linux x64** | `2.36.0` – `2.40.0` | Experimental (build & Xvfb launch verified) |
-| **Linux ARM64** | `2.39.0` – `2.40.0` | Experimental (real-device verification pending) |
-| **SSH Remote Hosts** | Linux x64: `2.36.0` – `2.40.0`; ARM64: `2.39.0` – `2.40.0` | Experimental (unverified on real hosts) |
+| **macOS Apple Silicon** | `2.35.1`–`2.40.0`, `2.41.1` | Verified on real hardware |
+| **macOS Intel** | `2.36.0`–`2.40.0`, `2.41.1` | Build & Rosetta launch verified; post-login unverified |
+| **Windows x64** | `2.35.1`–`2.40.0`, `2.41.1` | Build & signed-out launch verified; post-login unverified |
+| **Windows ARM64** | `2.39.0`–`2.40.0`, `2.41.1` | Experimental (real-device verification pending) |
+| **Windows WSL 2** | x64: `2.36.0`–`2.40.0`, `2.41.1`; ARM64: `2.39.0`–`2.40.0`, `2.41.1` | Experimental (Standard / Google Import; ARM64 unverified on real hardware) |
+| **Linux x64** | `2.36.0`–`2.40.0`, `2.41.1` | Experimental (build & Xvfb launch verified) |
+| **Linux ARM64** | `2.39.0`–`2.40.0`, `2.41.1` | Experimental (real-device verification pending) |
+| **SSH Remote Hosts** | Linux x64: `2.36.0`–`2.40.0`, `2.41.1`; ARM64: `2.39.0`–`2.40.0`, `2.41.1` | Experimental (unverified on real hosts) |
 | **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`–`1.5.31` | `local` everywhere; `google` mode on macOS ARM64, Windows x64/ARM64, Linux x64 (glibc) and ARM64 (glibc/musl) |
 
-The existing hardware and launch verification in the status column applies to `2.39.0` or earlier. All `2.40.0` platforms have been built, but real-account, UI, and platform-specific acceptance remains pending.
+The existing hardware and launch verification in the status column applies to `2.39.0` or earlier. Builds for `2.40.0` and `2.41.1` have been verified on all six targets. Real accounts, UI and device-specific behavior still need testing. The installer does not support `2.40.1` or `2.41.0`.
 
 ---
 

@@ -4,7 +4,7 @@
 
 ## Windows WSL 2 工作区（实验性）
 
-- **支持版本**：Windows x64 原版 `2.36.0`–`2.40.0`；Windows ARM64 原版 `2.39.0`–`2.40.0`。一键安装包请选**桌面标准版**或 **Google 导入版**（纯本机工作区选 Lite）；本地构建需附带与桌面版本和 WSL 发行版架构匹配的官方 Linux 语言服务：x64 用 `--linux-server`，ARM64 用 `--linux-server-arm64`（见[本地构建指南](build.md#官方-linux-配套下载)）。ARM64 WSL 尚待真机验收。
+- **支持版本**：Windows x64 原版 `2.36.0`–`2.40.0`、`2.41.1`；Windows ARM64 原版 `2.39.0`–`2.40.0`、`2.41.1`。一键安装包请选**桌面标准版**或 **Google 导入版**（纯本机工作区选 Lite）；本地构建需附带与桌面版本和 WSL 发行版架构匹配的官方 Linux 语言服务：x64 用 `--linux-server`，ARM64 用 `--linux-server-arm64`（见[本地构建指南](build.md#官方-linux-配套下载)）。ARM64 WSL 尚待真机验收。
 - **连接与 NAT 穿透**：打开 WSL 工作区时，Lab 先用发行版内的 `bash` 探测能否直连 Windows 模型代理；连不上时（例如 **Windows 10 默认 NAT 网络**），Lab 自动用发行版内 `python3`（3.7+）启动本地助手，经 `wsl.exe` 转发模型请求与桌面回调，无需改动现有 WSL 网络或上网代理设置。若助手无法启动，本次会话仅可使用 Google 官方模型（确认发行版 Python 版本后重新打开工作区）。
 - **隔离与状态**：发行版内使用独立目录 `~/.agy-lab-server` 和 `~/.agy-lab`，全局规则与 Skills 链接到发行版内原版的 `~/.gemini`；对话、项目与全局 MCP 同样遵循桌面 Lab 的同步开关（需发行版有 Python 3.7+）。2.36.0 已在 Windows + Ubuntu 上验证语言服务安装与启动，NAT 通道已用临时模型服务验证流式、并发、取消与回调；真实 Win10 登录与模型交接待验收。
 
@@ -18,7 +18,7 @@
 ### 主机要求
 
 - Linux x64 或 ARM64，具备 POSIX `sh` 和 `gzip`；不支持 Windows 主机。
-- Linux x64 支持 Antigravity `2.36.0`–`2.40.0`，Linux ARM64 支持 `2.39.0`–`2.40.0`。
+- Linux x64 支持 Antigravity `2.36.0`–`2.40.0`、`2.41.1`，Linux ARM64 支持 `2.39.0`–`2.40.0`、`2.41.1`。
 - 使用第三方模型时，主机 `sshd` 须允许 TCP 转发（`AllowTcpForwarding`），且装有 `curl` 或 `wget`。
 
 ### 安装包与构建开关

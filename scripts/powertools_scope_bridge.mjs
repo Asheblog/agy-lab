@@ -224,7 +224,7 @@ function collectBindings(source, start, end) {
     if (object?.kind === 'word' && !['.', '?.'].includes(before?.value) && dot?.value === '.' && eq?.value === '=') {
       const key = property.value;
       if (key === 'CascadeConfigSchema' || key === 'ConversationAnnotationsSchema' ||
-        (key === 'displayName' && /^(['"])CompactTooltipBaseUi\1$/.test(source.slice(rhs.start, rhs.end)))) {
+        (key === 'displayName' && /^(['"])CompactTooltip(?:BaseUi)?\1$/.test(source.slice(rhs.start, rhs.end)))) {
         if (!assignments.has(key)) assignments.set(key, new Set());
         assignments.get(key).add(object.value);
       }
@@ -281,7 +281,8 @@ const REQUIRED_HOOKS = {
   menu: s => /^function\s+[\w$]+\(\w+,\{onRenameClick:/.test(s) && has('onRestoreClick:', 'onCreateGroup:')(s),
 };
 const OPTIONAL_HOOKS = {
-  sidebarItems: has('onlyShowFirstFewConvos', 'show-more-', 'See all ('),
+  sidebarItems: s => has('onlyShowFirstFewConvos', 'show-more-')(s) &&
+    (s.includes('See all (') || has('type:"show-more"', 'chrome.i18n.getMessage(')(s)),
   nativeContextMenu: short(600, has('showContextMenu', 'Failed to display native context menu')),
 };
 

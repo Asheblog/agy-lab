@@ -11,7 +11,7 @@ def patch_role_catalogue(source):
     # Use the same scope selector as the ordinary picker so local overrides stay local.
     scope = re.search(
         rf'var {IDENT}=\(a,b\)=>\{{var c=({IDENT})\(a,b\);return {IDENT}\(\(0,{IDENT}\.useCallback\)'
-        rf'\(d=>{IDENT}\(d,a,b,c\),\[a,b,c\]\)\)\}}', source)
+        rf'\(d=>{IDENT}\(d,a,b,c(?:,!0)?\),\[a,b,c\]\)\)\}}', source)
     catalog = re.search(
         rf'function ({IDENT})\(a,b\)\{{return b===void 0\?{IDENT}\(a\):{IDENT}\(a,b\)\}}\s*'
         rf'function {IDENT}\(\{{visibleModelConfigs:a,customModels:b(?:,modelSorts:c)?\}},{IDENT}\)', source)
@@ -35,12 +35,16 @@ def patch_gemini_models(source):
     models = re.search(rf'\.getAvailableModels\(({IDENT})\(({IDENT}),\{{forceRefresh:!0\}}\)\)', source)
     if not models:
         raise RuntimeError("Unsupported runtime: missing Gemini catalogue request")
+    # 2.41 forwards the manual refresh option. Keep the host request intact
+    # and use a separate, non-refreshing read for Lab's catalogue.
     source = replace_one(
-        source, rf'getUserStatus:async\(\)=>({IDENT})\({IDENT}=>{IDENT}\.getUserStatus\({IDENT}\({IDENT},\{{\}}\)\)\)',
-        rf'\g<0>,agyLabLocalCatalogue:()=>\1(client=>client.getAvailableModels({models[1]}({models[2]},{{forceRefresh:!1}})))',
+        source, rf'getUserStatus:async(?:\(\)| (?P<opts>{IDENT}))=>(?P<call>{IDENT})\((?P<client>{IDENT})=>'
+        rf'(?P=client)\.getUserStatus\({IDENT}\({IDENT},(?(opts)(?P=opts)\?\.forceRefresh\?\{{forceRefresh:!0\}}:)\{{\}}\)\)\)',
+        rf'\g<0>,agyLabLocalCatalogue:()=>\g<call>(client=>client.getAvailableModels({models[1]}({models[2]},{{forceRefresh:!1}})))',
         "Gemini local catalogue client",
     )
-    hook = rf'(?:var|let) \{{userStatus:(?P<status>{IDENT})\}}=l\(await k\(a\.getUserStatus\(\)\)\);(?=if\(!f\(\)\))'
+    hook = (rf'(?:var|let) \{{userStatus:(?P<status>{IDENT})\}}={IDENT}\(await {IDENT}\('
+            rf'(?:{IDENT}\?a\.getUserStatus\(\{{forceRefresh:!0\}}\):)?a\.getUserStatus\(\)\)\);(?=if\(!f\(\)\))')
     source = replace_one(source, hook,
                          lambda m: m[0] + f'if({m["status"]}?.isUsingLocalGeminiApiKey)'
                          f'{m["status"]}=await agyLabGeminiStatus({m["status"]},{create},{proto},a);',
@@ -68,8 +72,8 @@ def patch_gemini_models(source):
                          "Gemini request model")
     source = replace_one(
         source,
-        rf'(v=\(0,{IDENT}\.useMemo\)\(\(\)=>\{{)(if\(q&&p\)\{{var {IDENT}=k\?\.customModels\?k\.customModels\[p\]:void 0;'
-        rf'\s*return {IDENT}\}}\}},\s*)\[q,p,k\]',
+        rf'(?<![\w$])({IDENT}=\(0,{IDENT}\.useMemo\)\(\(\)=>\{{)(if\(q&&p\)(?:\{{var {IDENT}=k\?\.customModels\?k\.customModels\[p\]:void 0;'
+        rf'\s*return {IDENT}\}}|return {IDENT}\(p,\{{customModels:k\}}\))\}},\s*)\[q,p,k\]',
         r'\1if(l?.agyLabByok)return l.agyLabByok;if(g?.agyLabByok)return g.agyLabByok;\2[l,g,q,p,k]', "Gemini request settings",
     )
     source = replace_one(
@@ -85,7 +89,9 @@ def patch_gemini_models(source):
     )
     source = replace_one(
         source,
-        rf'"Using your Gemini API key"(?=.{{0,1600}}?selectedModel:(?P<selected>{IDENT}),setSelectedModel:)',
+        rf'(?:"Using your Gemini API key"|chrome\.i18n\.getMessage\("\d+"\)'
+        rf'(?=,{IDENT}=chrome\.i18n\.getMessage\("\d+"\)\);.{{0,160}}?"model-selector-api-key-note"))'
+        rf'(?=.{{0,1600}}?selectedModel:(?P<selected>{IDENT}),setSelectedModel:)',
         lambda m: f'agyLabKeyBilling({m["selected"]},{m[0]})', "Gemini billing note", flags=re.S,
     )
     helpers = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")

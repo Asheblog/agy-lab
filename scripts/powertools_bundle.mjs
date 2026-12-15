@@ -29,7 +29,6 @@ const RENDERER_MARKERS = [
   'tooltipPlace:',
   'secondaryAction:',
   'main-row-trigger',
-  'CompactTooltipBaseUi',
   'sourceTrajectoryStepInfo?.stepIndex',
   'lookupCustomModelInfo',
   'getStepRendererConfig:',
@@ -82,6 +81,7 @@ async function patchFile(filePath, transform) {
 
 function checkRendererCompatibility(rendererSource) {
   const missing = RENDERER_MARKERS.filter(marker => !rendererSource.includes(marker));
+  if (!/\bCompactTooltip(?:BaseUi)?\b/.test(rendererSource)) missing.push('CompactTooltip');
   if (missing.length) {
     throw new Error(`Renderer is not compatible with Agy Powertools: ${missing.join(', ')}`);
   }
@@ -269,6 +269,14 @@ async function adaptBackendModules(libDir) {
 }
 
 async function adaptFrontendModules(libDir) {
+  // Keep the runtime resolver in step with the build-time scope bridge.
+  await patchFile(path.join(libDir, 'native-bindings.js'), src => {
+    src = replaceOnce(src, "v.displayName==='CompactTooltipBaseUi'",
+      "v.displayName==='CompactTooltipBaseUi'||v.displayName==='CompactTooltip'", 'native tooltip name');
+    return replaceOnce(src, "e.source.includes('See all (')",
+      "(e.source.includes('See all (')||(e.source.includes('type:\"show-more\"')&&e.source.includes('chrome.i18n.getMessage(')))",
+      'localized sidebar pagination');
+  });
   // Gate side-question fork fallback and forced quota refresh behind explicit Lab opt-ins.
   await patchFile(path.join(libDir, 'native-client.js'), src => {
     src = replaceOnce(
