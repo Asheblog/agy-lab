@@ -249,10 +249,42 @@ MACOS_CLI_1_5_30 = MacLayout(
     ),
 )
 
+MACOS_CLI_1_5_31 = MacLayout(
+    cave_offset=0xBE89D00,
+    native_account_offset=0x4A20E0D,
+    native_fallback_offset=0x49BA589,
+    native_plugin_offset=0x4ADB27A,
+    native_byok_offset=0x4A9E030,
+    native_unified_offset=0x4ADA4F8,
+    loads=(
+        MacLoad(0xC451C4, "a1f401d021e80991620280d2", 1, "plugin"),         # authstore.keychainAvailable
+        MacLoad(0xC45574, "c3ee01f063343891640180d2", 3, "account"),        # authstore.pluginFallbackPath
+        MacLoad(0xC45A54, "c3ee01f063343891640180d2", 3, "account"),        # authstore.geminiAPIKeyFallbackPath
+        MacLoad(0xC46EC8, "c3ee01d063343891640180d2", 3, "account"),        # authstore.scopeFilePath
+        MacLoad(0xECFED8, "83da01b063343891640180d2", 3, "account"),        # sandboxproxy.defaultNeedsAuthCachePath
+        MacLoad(0x2A037C8, "e00001b000343891610180d2", 0, "account"),       # authclient.NewAuthClient
+        MacLoad(0x2A037E4, "e00001b000343891610180d2", 0, "account"),       # authclient.NewAuthClient
+        MacLoad(0x2A03814, "e20001b042343891630180d2", 2, "account"),       # authclient.NewAuthClient
+        MacLoad(0x2A0392C, "a80601f008e11391690280d2", 8, "unified"),       # authclient.NewAuthClient
+        MacLoad(0x2A38A58, "40ff009000343891610180d2", 0, "account"),       # cli/backend/auth.defaultTokenStorage
+        MacLoad(0x2A3E0AC, "03ff00d063343891640180d2", 3, "account"),       # cli/backend/auth.newLegacyCDETokenStorage
+        MacLoad(0x2A40084, "c40401d084e013910a000014", 4, "unified"),       # cli/backend/auth.newSlottedTokenStorage
+        MacLoad(0x2A40C48, "00ff009000343891610180d2", 0, "account"),       # cli/backend/auth.newUnifiedCDETokenStorage
+        MacLoad(0x337C4E8, "28b5009008353891e710889a", 8, "account"),       # cli/acp/auth.NewBackendTokenStore
+        MacLoad(0x20D6254, "25470190a5241691e60b40b2", 5, "fallback", 6),   # DefaultKeyringMarkerPath
+        MacLoad(0x211580C, "254501b0a5241691e60b40b2", 5, "fallback", 6),   # DefaultUnifiedSessionFlagPath
+        MacLoad(0x211E358, "e344019063241691e40b40b2", 3, "fallback", 4),   # DefaultTokenFilePath
+    ),
+    pointers=(
+        MacPointer(0xBE9DFA0, "plugin"),
+        MacPointer(0xBE9DFB0, "byok"),
+    ),
+)
+
 # utils.GetCheckpointConfig, the same code as the desktop server (bundle_context.MACOS_CAP_CODE).
 MACOS_CLI_CAP_OFFSETS = {
     "1.5.16": 0x13F9BE4, "1.5.25": 0x14C30D4, "1.5.26": 0x140BB84, "1.5.27": 0x1424A84,
-    "1.5.28": 0x1465224, "1.5.29": 0x14990D4, "1.5.30": 0x14B9004,
+    "1.5.28": 0x1465224, "1.5.29": 0x14990D4, "1.5.30": 0x14B9004, "1.5.31": 0x14D8FB0,
 }
 MACOS_CLI_LAYOUTS = {
     "1.5.16": MACOS_CLI_1_5_16,
@@ -262,6 +294,7 @@ MACOS_CLI_LAYOUTS = {
     "1.5.28": MACOS_CLI_1_5_28,
     "1.5.29": MACOS_CLI_1_5_29,
     "1.5.30": MACOS_CLI_1_5_30,
+    "1.5.31": MACOS_CLI_1_5_31,
 }
 
 
@@ -281,6 +314,8 @@ X64_INPUT_SHA256 = {
     ("linux", "1.5.29"): "1cb441ddb6f4dd38e8c3a1e1bf1e11b9509da7a2deac5d1e9bba9de27111a608",
     ("win32", "1.5.30"): "5e7a6620d8b46f020381b7e0b39b40eb962714e6c41f603dbb3311085c8efd66",
     ("linux", "1.5.30"): "54665b3dac7445b08a0c2807e6db12de03ff5872e3d3adb59f8a0a8b1ead9c78",
+    ("win32", "1.5.31"): "398ebccb80f95b5f181b8217efaa871d32ef98b4675b1d1188327102325e9c8b",
+    ("linux", "1.5.31"): "e7d3e36a732ab4feca4021f6443ed154999314ae6674a250c7fee2c8acb05aec",
 }
 
 

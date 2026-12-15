@@ -52,9 +52,9 @@ class CliInstallTest(unittest.TestCase):
 
     def test_records_the_source_version_on_install_and_update(self):
         self.assertEqual(install_cli.SUPPORTED_CLI_VERSIONS, (
-            "1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30",
+            "1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31",
         ))
-        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.5.30")
+        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.5.31")
         for version in install_cli.SUPPORTED_CLI_VERSIONS:
             with self.subTest(version=version):
                 self.write_source(version)
@@ -103,7 +103,7 @@ class CliInstallTest(unittest.TestCase):
         note.write_text("keep", encoding="utf-8")
         self.cli_dir.parent.chmod(0o555)
         try:
-            for version in ("1.5.16", "1.5.30"):
+            for version in ("1.5.16", install_cli.SUPPORTED_CLI_VERSION):
                 self.write_source(version)
                 install_cli.install(self.source, self.cli_dir, None, self.node, self.launcher, update=True)
                 self.assertEqual(install_cli.check_cli(self.cli_dir / "bin" / "agy"), version)

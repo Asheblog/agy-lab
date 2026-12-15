@@ -23,7 +23,7 @@ AGY Lab 提供独立运行的 **Antigravity 桌面版** 与 **终端命令 `agy-
 | [桌面精简版 Lite](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | **纯本机开发首选**。含 Google 登录、ChatGPT 订阅与第三方 API；不含 SSH、WSL、RT 导入。 |
 | [桌面标准版](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 需要 **WSL 2** 或 **SSH 远程主机** 时选用（内嵌匹配版本的 Linux 语言服务）。 |
 | [桌面 Google 导入版](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | 标准版 + 从 Refresh Token / JSON 备份导入 Google 账号。 |
-| [独立 CLI 安装包](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 终端命令 `agy-lab`，需官方 agy `1.5.25`–`1.5.30` 或 `1.5.16`，独立于桌面版。 |
+| [独立 CLI 安装包](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 终端命令 `agy-lab`，需官方 agy `1.5.25`–`1.5.31` 或 `1.5.16`，独立于桌面版。 |
 
 ---
 
@@ -74,7 +74,7 @@ agy-lab mode google               # 切换 Google 登录模式（切回用 mode 
 | **Linux x64** | `2.36.0` – `2.40.0` | 实验性（已验构建与无头启动） |
 | **Linux ARM64** | `2.39.0` – `2.40.0` | 实验性（待真机验收） |
 | **SSH 远程主机** | Linux x64：`2.36.0` – `2.40.0`；ARM64：`2.39.0` – `2.40.0` | 实验性（待真机验收） |
-| **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`–`1.5.30` | `local` 全平台；`google` 模式支持 macOS ARM64 / Windows x64、ARM64 / Linux x64 (glibc)、ARM64 (glibc / musl) |
+| **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`–`1.5.31` | `local` 全平台；`google` 模式支持 macOS ARM64 / Windows x64、ARM64 / Linux x64 (glibc)、ARM64 (glibc / musl) |
 
 状态栏所述既有实机和启动验证来自 `2.39.0` 或更早版本。`2.40.0` 已完成各平台构建，但真实账号、界面及各平台功能仍待用户验收。
 

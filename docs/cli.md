@@ -4,7 +4,7 @@
 
 ## 安装与更新
 
-准备 [Google 官方 agy](https://github.com/google-antigravity/antigravity-cli/releases)（`1.5.25`–`1.5.30` 或 `1.5.16`）、Python 3.9+ 和 Node.js 22+。完整解压[独立 CLI 安装包](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip)，在含 `INSTALL-CLI.txt` 的目录运行：
+准备 [Google 官方 agy](https://github.com/google-antigravity/antigravity-cli/releases)（`1.5.25`–`1.5.31` 或 `1.5.16`）、Python 3.9+ 和 Node.js 22+。完整解压[独立 CLI 安装包](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip)，在含 `INSTALL-CLI.txt` 的目录运行：
 
 | 系统 | 安装命令 |
 | --- | --- |
@@ -58,7 +58,7 @@ agy-lab --continue --model MODEL_ID -p "继续上一次任务"      # 续聊
 
 - **模式切换**：运行 `agy-lab mode google` 开启（切回用 `agy-lab mode local`）。Google 模型与 Lab 模型出现在同一会话中，经本机分流代理转发（发往 Google 的请求逐字节原样转发）。
 - **原生网页搜索**（WebSearch）由 AGY 执行。需要这项工具时，运行 `agy-lab mode google`，重新启动会话并登录 Google，仍可选择 GPT 等第三方模型。能否搜索取决于 AGY 在当前会话中提供的工具。`local` 模式不提供原生网页搜索，单独配置的 MCP 搜索工具不受影响。
-- **隔离与支持范围**：首次使用需在终端单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/`，不读写原版 CLI 和桌面版登录。支持官方 agy `1.5.16`、`1.5.25`–`1.5.30` 的 macOS Apple Silicon、Windows x64 / ARM64（本地构建未签名副本）、Linux x64（glibc）和 ARM64（glibc / musl）。Windows 和 Linux ARM64 已验证交叉构建，真实登录待验收。Linux x64 musl 仅支持 `local` 模式，暂不支持企业（GCP）账号。
+- **隔离与支持范围**：首次使用需在终端单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/`，不读写原版 CLI 和桌面版登录。支持官方 agy `1.5.16`、`1.5.25`–`1.5.31` 的 macOS Apple Silicon、Windows x64 / ARM64（本地构建未签名副本）、Linux x64（glibc）和 ARM64（glibc / musl）。Windows 和 Linux ARM64 已验证交叉构建，真实登录待验收。Linux x64 musl 仅支持 `local` 模式，暂不支持企业（GCP）账号。
 - **Orchestrator**：主模型与执行模型均可从当前账号普通对话模型及已添加 Lab 模型中选择（Gemini 规划 + 第三方执行已实测跑通）；终端版提供 `low` / `medium` / `high` / `xhigh` / `max` 五档推理强度。
 - **手机或浏览器接管会话**：在 `google` 模式登录后运行 `agy-lab --remote-control`（可加 `--model MODEL_ID` 指定第三方模型），用同一 Google 账号打开终端显示的链接并选择该电脑。需保持电脑在线与终端开启；输入 `/remote-control off` 可断开远控并保留本地对话。网页中的 **Remote Conversations** 是 Google 托管的云端会话，不能使用 Lab 模型；`agy-lab` 也不接受 `--remote-agent`。详见[官方远控说明](https://antigravity.google/docs/remote-control/)。
 

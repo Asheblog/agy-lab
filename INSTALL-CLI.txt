@@ -1,7 +1,7 @@
 Antigravity Lab CLI
 
-准备官方 agy 1.5.30（也支持 1.5.25–1.5.29 和 1.5.16）、Python 3.9+ 和 Node.js 22+，完整解压本包。
-With the official agy 1.5.30 (also supports 1.5.25–1.5.29 and 1.5.16), Python 3.9+, and Node.js 22+ installed, extract this ZIP.
+准备官方 agy 1.5.31（也支持 1.5.25–1.5.30 和 1.5.16）、Python 3.9+ 和 Node.js 22+，完整解压本包。
+With the official agy 1.5.31 (also supports 1.5.25–1.5.30 and 1.5.16), Python 3.9+, and Node.js 22+ installed, extract this ZIP.
 
 进入本文件所在目录，在终端运行 / From this folder, run in a terminal:
   macOS / Linux:  python3 scripts/install_cli.py

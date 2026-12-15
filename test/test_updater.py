@@ -319,7 +319,7 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             # Legacy clients only accept the exact value of cliSupportedVersion, not the version list.
             self.assertEqual(manifest["cliSupportedVersion"], "1.5.16")
             self.assertEqual(manifest["cliSupportedVersions"], list(release_manifest.SUPPORTED_CLI_VERSIONS))
-            self.assertEqual(manifest["cliRecommendedVersion"], "1.5.30")
+            self.assertEqual(manifest["cliRecommendedVersion"], "1.5.31")
             self.assertEqual(manifest["assets"][cli.name]["sha256"], hashlib.sha256(cli.read_bytes()).hexdigest())
             self.assertEqual(manifest["sshServerVersion"], "2.38.0")
             self.assertEqual(manifest["sshServerArm64Version"], "2.38.0")

@@ -223,6 +223,7 @@ class WindowsPEPatchTest(unittest.TestCase):
                 ("1.5.28", "cli/backend/auth/unified.NewSlottedTokenStorage"),
                 ("1.5.29", "cli/backend/auth.newSlottedTokenStorage"),
                 ("1.5.30", "cli/backend/auth.newSlottedTokenStorage"),
+                ("1.5.31", "cli/backend/auth.newSlottedTokenStorage"),
             ):
                 loads = layouts[version].loads
                 self.assertEqual({p.function for p in loads if p.literal == "unified"},
