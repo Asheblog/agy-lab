@@ -412,6 +412,35 @@ test('a failed generator continuation keeps the first page and does not mark the
     assert.deepEqual(f.failures, [{ hostId: 'server', stage: 'usage-page', code: 7 }]);
   });
 
+test('a failed page during timestamp recovery does not roll back already collected generations',
+  { timeout: 5000 }, async context => {
+    const first = Promise.withResolvers();
+    const next = Promise.withResolvers();
+    const previous = { stepOffset: 4, generatorOffset: 4, checkpointIndex: -1,
+      pendingStepOffset: 0, retryGeneratorOffset: 0, lastModifiedTime: '' };
+    const all = [generation(0, { createdAt: undefined }), generation(1), generation(2), generation(3)];
+    const f = fixture(context, ({ method, request }) => {
+      if (method === stepMethod) return { steps: [{ metadata: { createdAt } }] };
+      const offset = request.generatorMetadataOffset;
+      if (!f.saved.length && offset === 1) throw Object.assign(new Error('private'), { code: 7 });
+      return { generatorMetadata: all.slice(offset, offset + 1) };
+    });
+    f.watch({ readCursor: () => f.saved.at(-1)?.cursor ?? previous,
+      record: row => (f.saved.length === 1 ? first : next).resolve(row) });
+    f.connect();
+    await tick();
+    const update = { updates: { session: summary(4) } };
+    f.streams[0].write(update);
+    const partial = await first.promise;
+    assert.equal(partial.cursor.generatorOffset, 4);
+    assert.equal(partial.cursor.lastModifiedTime, '');
+    assert.deepEqual(partial.records.map(row => row.generatorIndex), [0]);
+    f.streams[0].write(update);
+    const complete = await next.promise;
+    assert.deepEqual(complete.records.map(row => row.generatorIndex), [1, 2, 3]);
+    assert.equal(complete.cursor.lastModifiedTime, summary(4).lastModifiedTime);
+  });
+
 test('an idle history continues once without a new message when the first batch fills',
   { timeout: 5000 }, async context => {
     const complete = Promise.withResolvers();

@@ -177,7 +177,6 @@ async function readUsage(backend, target, signal, report) {
   if (!target.idle && previous?.pendingStepOffset != null) {
     // During a burst of updates defer a failed tail read until the turn settles.
     pending = missingSteps(plan);
-    if (previous.retryGeneratorOffset != null) pending.retryGeneratorOffset = previous.retryGeneratorOffset;
   } else if (stepOffset < summary.stepCount) {
     try {
       await readSteps(backend, cascadeId, plan, signal, steps);
@@ -193,8 +192,18 @@ async function readUsage(backend, target, signal, report) {
     }
   }
   const records = usageRecords({ ...target, generations, generatorOffset, steps, stepOffset });
+  // An incomplete reread is not evidence of rollback. Keep the stored tail
+  // visible while remembering where to continue when the conversation settles.
+  let next = generatorOffset + generations.length;
+  if (partial && previous?.generatorOffset > next) {
+    pending.retryGeneratorOffset = Math.min(next, pending.retryGeneratorOffset ?? next);
+    next = previous.generatorOffset;
+  }
+  if (!target.idle && previous?.retryGeneratorOffset != null) {
+    pending.retryGeneratorOffset = previous.retryGeneratorOffset;
+  }
   const cursor = {
-    stepOffset: summary.stepCount, checkpointIndex, generatorOffset: generatorOffset + generations.length, ...pending,
+    stepOffset: summary.stepCount, checkpointIndex, generatorOffset: next, ...pending,
     lastModifiedTime: target.idle && !partial && pending.pendingStepOffset == null ? summary.lastModifiedTime : '',
   };
   return { records, cursor, resume };
