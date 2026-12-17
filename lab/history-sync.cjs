@@ -1,13 +1,15 @@
 'use strict';
 
-// Optionally shares conversation history with the original app (user request, 2026-11-29).
-// "separate" (the default) keeps the Lab's own history. "shared" links the history directories
-// to the original app's copies; the Lab's own ones are kept beside them as `*.lab-local` and
-// come back when the user returns to "separate". The summary database and the legacy summaries
-// file stay Lab-only: the language server rebuilds its summaries from the conversations
-// directory at startup, and replaces the legacy file on every write, which would break a link.
-// `presence` holds the per-conversation locks, so sharing it keeps the two apps from working
-// in one conversation at once. The project registry lives in the sibling config tree.
+// Optionally shares conversation history and/or projects with the original app (user request, 2026-11-29).
+// "separate" (the default) keeps the Lab's own history and projects. "shared" links both.
+// "projects-only" links only the project registry, so the project menus, resources, permissions
+// and setup scripts match while conversations stay Lab-only. Linked entries replace the Lab's own
+// copies, which are kept beside them as `*.lab-local` and come back when an entry is unlinked again.
+// The summary database and the legacy summaries file stay Lab-only: the language server rebuilds
+// its summaries from the conversations directory at startup, and replaces the legacy file on every
+// write, which would break a link. `presence` holds the per-conversation locks, so sharing it keeps
+// the two apps from working in one conversation at once. The project registry lives in the sibling
+// config tree.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -15,7 +17,15 @@ const { mergeProjects } = require('./history-projects.cjs');
 const { sameLink } = require('./shared-config.cjs');
 
 const HISTORY = ['conversations', 'brain', 'annotations', 'chapter_titles', 'presence'];
-const MODES = ['separate', 'shared'];
+const PROJECTS = 'projects';
+const MODES = ['separate', 'projects-only', 'shared'];
+// Which entries point at the original app's copies. Adding a mode only needs a row here; every
+// unlinked entry is restored from its own `*.lab-local` copy by the same code path.
+const LINKED = {
+  separate: [],
+  'projects-only': [PROJECTS],
+  shared: [...HISTORY, PROJECTS],
+};
 
 function settingFile(userData) {
   return path.join(userData, 'history-sync.json');
@@ -28,44 +38,50 @@ function readMode(userData) {
   try {
     setting = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (error) {
-    throw new Error(`无法读取对话记录设置 ${file}：${error.message}`, { cause: error });
+    throw new Error(`无法读取对话记录与项目设置 ${file}：${error.message}`, { cause: error });
   }
   return MODES.includes(setting?.mode) ? setting.mode : 'separate';
 }
 
 // The language server keeps the history open, so a new mode applies on the next start.
 function writeMode(userData, mode) {
-  if (!MODES.includes(mode)) throw new Error('对话记录模式无效。');
+  if (!MODES.includes(mode)) throw new Error('对话记录与项目模式无效。');
   const file = settingFile(userData);
   fs.writeFileSync(file + '.tmp', JSON.stringify({ mode }), { mode: 0o600 });
   fs.renameSync(file + '.tmp', file);
   return mode;
 }
 
-function prepareChanges(labAppDir, originalAppDir, mode, staging, platform) {
-  const changes = [];
+function entriesFor(labAppDir, originalAppDir) {
   const entries = HISTORY.map(rel => ({
     rel, target: path.join(labAppDir, rel), source: path.join(originalAppDir, rel),
   }));
   entries.push({
-    rel: 'projects', target: path.join(path.dirname(labAppDir), 'config', 'projects'),
-    source: path.join(path.dirname(originalAppDir), 'config', 'projects'),
+    rel: PROJECTS,
+    target: path.join(path.dirname(labAppDir), 'config', PROJECTS),
+    source: path.join(path.dirname(originalAppDir), 'config', PROJECTS),
   });
-  for (const { rel, target, source } of entries) {
+  return entries;
+}
+
+function prepareChanges(labAppDir, originalAppDir, mode, staging, platform) {
+  const linked = new Set(LINKED[mode]);
+  const changes = [];
+  for (const { rel, target, source } of entriesFor(labAppDir, originalAppDir)) {
     const current = fs.lstatSync(target, { throwIfNoEntry: false });
     const backup = `${target}.lab-local`;
     const isShared = current?.isSymbolicLink() && sameLink(target, source, platform);
-    if (mode === 'separate') {
+    if (!linked.has(rel)) {
       if (current && !isShared) continue;
       const replacement = fs.lstatSync(backup, { throwIfNoEntry: false }) ? backup : null;
       if (isShared || replacement) {
         const previous = isShared ? path.join(staging, `${rel}.previous`) : null;
-        changes.push({ rel, target, previous, replacement, backup });
+        changes.push({ rel, target, previous, replacement, backup, link: false });
       }
       continue;
     }
     fs.mkdirSync(source, { recursive: true });
-    if (rel === 'projects') {
+    if (rel === PROJECTS) {
       // Opening "/." checks both listing and traversal, including an already-shared registry.
       fs.opendirSync(source + path.sep + '.').closeSync();
     }
@@ -77,17 +93,17 @@ function prepareChanges(labAppDir, originalAppDir, mode, staging, platform) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.symlinkSync(path.resolve(source), replacement, platform === 'win32' ? 'junction' : 'dir');
     // Keep the backup beside the original entry so relative user links still resolve there.
-    changes.push({ rel, target, previous: current ? backup : null, replacement, backup, source });
+    changes.push({ rel, target, previous: current ? backup : null, replacement, backup, source, link: true });
   }
   return changes;
 }
 
-function rollbackChanges(changes, mode) {
+function rollbackChanges(changes) {
   const failures = [];
   for (const change of changes.reverse()) {
     try {
       if (change.installed) {
-        if (mode === 'shared') fs.unlinkSync(change.target);
+        if (change.link) fs.unlinkSync(change.target);
         else fs.renameSync(change.target, change.backup);
       }
       if (change.moved) fs.renameSync(change.previous, change.target);
@@ -99,7 +115,7 @@ function rollbackChanges(changes, mode) {
 }
 
 function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.platform, log = console } = {}) {
-  if (!MODES.includes(mode)) throw new Error('对话记录模式无效。');
+  if (!MODES.includes(mode)) throw new Error('对话记录与项目模式无效。');
   fs.mkdirSync(labAppDir, { recursive: true });
   const staging = fs.mkdtempSync(path.join(labAppDir, '.agy-history-'));
   let changes = [];
@@ -112,7 +128,7 @@ function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.
         fs.renameSync(change.target, change.previous);
         change.moved = true;
       }
-      if (mode === 'shared' && change.rel === 'projects') {
+      if (change.link && change.rel === PROJECTS) {
         // A missing or dangling backup has no projects to merge; access errors must roll back.
         if (fs.statSync(change.backup, { throwIfNoEntry: false })) {
           mergeProjects(change.backup, change.source, addedProjects);
@@ -124,7 +140,7 @@ function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.
       }
     }
   } catch (error) {
-    const failures = rollbackChanges(changes, mode);
+    const failures = rollbackChanges(changes);
     for (const file of addedProjects) {
       try { fs.unlinkSync(file); } catch (undoError) { failures.push(`${file}: ${undoError.message}`); }
     }
@@ -154,13 +170,19 @@ function originalRunning(platform = process.platform, run = spawnSync) {
   return result.status === 0;
 }
 
-function confirmSharedStartup(dialog) {
-  if (!originalRunning()) return true;
-  return dialog.showMessageBoxSync({
+function sharedStartupWarning(mode) {
+  return {
     type: 'warning', buttons: ['退出 Lab', '仍然打开'], defaultId: 0, cancelId: 0,
     message: '原版 Antigravity 正在运行',
-    detail: 'Lab 与原版共用对话和项目，同时编辑可能覆盖对方的更改。建议先退出原版，再打开 Lab。',
-  }) === 1;
+    detail: mode === 'projects-only'
+      ? 'Lab 与原版共用项目，同时编辑同一个项目可能覆盖对方的更改。建议先退出原版，再打开 Lab。'
+      : 'Lab 与原版共用对话和项目，同时编辑可能覆盖对方的更改。建议先退出原版，再打开 Lab。',
+  };
+}
+
+function confirmSharedStartup(mode, dialog) {
+  if (!originalRunning()) return true;
+  return dialog.showMessageBoxSync(sharedStartupWarning(mode)) === 1;
 }
 
 // Applies the saved mode before the language server starts. Returns the active mode, or undefined
@@ -172,7 +194,7 @@ function prepareHistory({ userData, originalAppDir, dialog, confirmShared = conf
   let failure;
   try {
     mode = readMode(userData);
-    if (mode === 'shared' && !confirmShared(dialog)) return undefined;
+    if (mode !== 'separate' && !confirmShared(mode, dialog)) return undefined;
     applyHistoryMode(labAppDir, originalAppDir, mode, { log });
     return mode;
   } catch (error) {
@@ -184,7 +206,7 @@ function prepareHistory({ userData, originalAppDir, dialog, confirmShared = conf
   }
   const choice = dialog.showMessageBoxSync({
     type: 'error', buttons: ['退出 Lab', '改用独立记录'], defaultId: 0, cancelId: 0,
-    message: '无法准备对话记录',
+    message: '无法准备对话记录与项目',
     detail: `${failure.message}\n\n「改用独立记录」会停止与原版同步并恢复 Lab 自己的对话和项目，不更改原版的数据。`,
   });
   if (choice !== 1) return undefined;
@@ -210,5 +232,6 @@ function activeMode() {
 }
 
 module.exports = {
-  HISTORY, readMode, writeMode, applyHistoryMode, startHistory, activeMode, originalRunning, confirmSharedStartup,
+  HISTORY, MODES, readMode, writeMode, applyHistoryMode, prepareHistory, startHistory, activeMode,
+  originalRunning, sharedStartupWarning, confirmSharedStartup,
 };

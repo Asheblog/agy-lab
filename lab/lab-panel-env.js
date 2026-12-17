@@ -36,7 +36,10 @@
 
     // 2. History sync card
     const historyMode = el('select', { className: 'agy-lab-select' });
-    historyMode.append(new Option(txt('独立', 'Separate'), 'separate'), new Option(txt('同步', 'Shared'), 'shared'));
+    historyMode.append(
+      new Option(txt('独立', 'Separate'), 'separate'),
+      new Option(txt('仅项目', 'Projects only'), 'projects-only'),
+      new Option(txt('同步', 'Shared'), 'shared'));
     const historyNoteEl = el('div', { className: 'agy-lab-row agy-lab-muted', style: { minHeight: '0', paddingTop: '0' }, hidden: true });
     const historyCard = el('section', { className: 'agy-lab-card' },
       el('div', { className: 'agy-lab-card-head' }, el('h2', { className: 'agy-lab-card-title' }, txt('对话记录与项目', 'Conversations & Projects'))),
@@ -157,9 +160,13 @@
       if (mode !== active) {
         note = mode === 'shared'
           ? txt('重启后同步对话和项目，包括项目权限和启动脚本。', 'After restart, conversations and projects will sync with original Antigravity.')
-          : txt('重启后恢复 Lab 自己的对话和项目。', 'After restart, Lab will use its own separate conversations and projects.');
+          : mode === 'projects-only'
+            ? txt('重启后只共享项目（包括权限和启动脚本），对话保持独立。', 'After restart, only projects (including permissions and setup scripts) will sync; conversations stay separate.')
+            : txt('重启后恢复 Lab 自己的对话和项目。', 'After restart, Lab will use its own separate conversations and projects.');
       } else if (mode === 'shared') {
         note = txt('与原版共用对话和项目，请勿同时运行两个应用。', 'Shared with original Antigravity. Avoid running both apps simultaneously.');
+      } else if (mode === 'projects-only') {
+        note = txt('与原版共用项目，对话保持独立。请勿同时运行两个应用。', 'Projects are shared with original Antigravity while conversations stay separate. Avoid running both apps simultaneously.');
       }
       historyNoteEl.textContent = note;
       historyNoteEl.hidden = !note;

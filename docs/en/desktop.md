@@ -132,12 +132,13 @@ On startup, Lab links `~/.gemini/GEMINI.md` and global Skills directories to the
 
 ### Conversations and Projects (Optional Sync)
 
-Under **Conversations & Projects**, choose **Shared** or **Separate** (default) and restart Lab (existing sync users just restart after upgrading):
+Under **Conversations & Projects**, choose **Shared**, **Projects only**, or **Separate** (default) and restart Lab (existing sync users just restart after upgrading):
 
 - **Shared**: Links conversations, artifacts (`brain`), annotations, chapter titles, and locks (`presence`) to the original app's `~/.gemini/antigravity/`. Previous Lab history is kept as `*.lab-local` without merging. Summary databases, indexes (rebuilt on startup), knowledge bases, and logins stay separate.
-- **Projects**: Shares `~/.gemini/config/projects/` (menus, resources, permissions, setup scripts, and "Not in Project" settings). Lab adds its own projects by ID, preserving same-name distinct projects with a numeric suffix; for matching IDs the original takes precedence and Lab's pre-sync version is saved in `config/projects.lab-local/`.
-- **Separate**: Restores Lab's pre-sync conversations and projects; anything created or edited while synced remains in the original app.
-- **Caveats**: **Do not run both apps simultaneously while synced** (Lab prompts you to quit the original app if it is running). Different Google accounts will see each other's synced conversations, and third-party sessions opened in the original app must switch to an official model. WSL workspaces sync with the original app's `~/.gemini` inside that distro (requires Python 3.7+ in the distro), isolated from Windows and other distros; SSH host history remains separate.
+ - **Projects only**: Links only the project registry `~/.gemini/config/projects/`; conversation history, summary databases, and indexes stay separate. Project permissions, setup scripts, and the merge rules below still apply.
+ - **Projects**: Both **Shared** and **Projects only** share `~/.gemini/config/projects/` (menus, resources, permissions, setup scripts, and "Not in Project" settings). Lab adds its own projects by ID, preserving same-name distinct projects with a numeric suffix; for matching IDs the original takes precedence and Lab's pre-sync version is saved in `config/projects.lab-local/`.
+ - **Separate**: Restores Lab's pre-sync conversations and projects; anything created or edited while synced remains in the original app.
+ - **Caveats**: **Do not run both apps simultaneously while shared or projects-only** (project files are shared; Lab prompts you to quit the original app if it is running). Different Google accounts will see each other's synced conversations in Shared mode, and third-party sessions opened in the original app must switch to an official model. WSL workspaces sync with the original app's `~/.gemini` inside that distro (requires Python 3.7+ in the distro), isolated from Windows and other distros; SSH host history remains separate.
 
 ### Global MCP and Plugins (Optional One-Way Sync)
 

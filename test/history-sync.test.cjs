@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { HISTORY, readMode, writeMode, applyHistoryMode, originalRunning, startHistory } = require('../lab/history-sync.cjs');
+const { HISTORY, readMode, writeMode, applyHistoryMode, originalRunning, startHistory, sharedStartupWarning } = require('../lab/history-sync.cjs');
 
 const quiet = { info() {}, error(message) { throw new Error(message); } };
 
@@ -53,7 +53,34 @@ test('defaults to separate history and rejects unknown modes', context => {
   assert.equal(readMode(root), 'separate');
   assert.equal(writeMode(root, 'shared'), 'shared');
   assert.equal(readMode(root), 'shared');
+  assert.equal(writeMode(root, 'projects-only'), 'projects-only');
+  assert.equal(readMode(root), 'projects-only');
   assert.throws(() => writeMode(root, 'merged'), /模式无效/);
+});
+
+test('projects-only links only the project registry, merges projects and keeps history separate', context => {
+  const { original, lab, originalProjects, labProjects } = fixture(context);
+  writeProject(labProjects, { id: 'lab-only', name: 'Lab' });
+  writeProject(originalProjects, { id: 'original-only', name: 'Original' });
+
+  applyHistoryMode(lab, original, 'projects-only', { log: quiet });
+  applyHistoryMode(lab, original, 'projects-only', { log: quiet });
+
+  assert.equal(fs.lstatSync(labProjects).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync(labProjects).toLowerCase(), fs.realpathSync(originalProjects).toLowerCase());
+  assert.equal(readProject(labProjects, 'original-only').name, 'Original');
+  assert.equal(readProject(labProjects, 'lab-only').name, 'Lab');
+  assert.equal(fs.readFileSync(path.join(lab, 'conversations', 'l.db'), 'utf8'), 'lab');
+  assert.equal(fs.readFileSync(path.join(original, 'conversations', 'o.db'), 'utf8'), 'original');
+  assert.equal(fs.existsSync(path.join(lab, 'conversations.lab-local')), false);
+  assert.equal(fs.existsSync(path.join(original, 'brain')), false);
+  assert.match(sharedStartupWarning('projects-only').detail, /共用项目/);
+
+  applyHistoryMode(lab, original, 'separate', { log: quiet });
+  assert.equal(fs.lstatSync(labProjects).isSymbolicLink(), false);
+  assert.equal(readProject(labProjects, 'lab-only').name, 'Lab');
+  assert.equal(fs.existsSync(path.join(originalProjects, 'lab-only.json')), true);
+  assert.equal(fs.readFileSync(path.join(lab, 'conversations', 'l.db'), 'utf8'), 'lab');
 });
 
 test('shares the history directories, keeps the Lab history aside and restores it', context => {
@@ -410,7 +437,7 @@ test('a shared setup that cannot start offers the Lab history instead of exiting
   fs.writeFileSync(path.join(userData, 'history-sync.json'), '');
   assert.equal(start(), 'separate');
   assert.match(prompts[0], /格式不符/);
-  assert.match(prompts[2], /无法读取对话记录设置/);
+  assert.match(prompts[2], /无法读取对话记录与项目设置/);
   assert.equal(start(), 'separate');
   assert.equal(prompts.length, 3);
 });
