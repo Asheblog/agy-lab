@@ -31,6 +31,44 @@ function connectionScope(connection) {
   return `api:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
 }
 
+// DeepSeek's thinking-mode API validates the model's own tool steps. Antigravity's
+// history keeps the planner model's tool calls (a native Gemini model) in the same
+// conversation, so the execution model sees tool results whose call ids its gateway
+// never issued. Continuing that last step directly gets HTTP 400 "reasoning_text ...
+// must be passed back". A trailing user turn is accepted and lets the model continue.
+function endsWithForeignToolResult(contents, knownCallIds) {
+  if (!Array.isArray(contents) || !contents.length) return false;
+  const last = contents[contents.length - 1];
+  if (!last || last.role !== 'model' || !Array.isArray(last.parts)) return false;
+  return last.parts.some(part => part.functionResponse &&
+    (!part.functionResponse.id || !knownCallIds.has(part.functionResponse.id)));
+}
+
+function requiresReasoningHistory(connection) {
+  return /^deepseek(?:$|[._-])/i.test(String(connection.model || '').split('/').pop());
+}
+
+function endsWithFunctionResponse(contents) {
+  if (!Array.isArray(contents) || !contents.length) return false;
+  const last = contents[contents.length - 1];
+  return Boolean(last && last.role === 'model' && Array.isArray(last.parts) &&
+    last.parts.some(part => part.functionResponse));
+}
+
+function reasoningPassbackError(error) {
+  return typeof error?.message === 'string' && /reasoning_(?:text|content)/i.test(error.message);
+}
+
+function rememberExternalToolCalls(chunk, callIds) {
+  for (const candidate of chunk.candidates || []) {
+    for (const part of candidate.content?.parts || []) {
+      if (part.functionCall?.id) callIds.add(part.functionCall.id);
+    }
+  }
+}
+
+const FOREIGN_TOOL_RESULT_NUDGE = '请根据以上工具结果继续完成任务。';
+
 function addReportedUsage(result, usage) {
   if (!usage) return;
   result.usageReports++;
@@ -52,7 +90,7 @@ function addReportedUsage(result, usage) {
   }
 }
 
-async function generateWithOfferedTools(generate, options, createReply, stream, result) {
+async function generateWithOfferedTools(generate, options, createReply, stream, result, onForward = () => {}) {
   // Each correction replays the conversation and can consume subscription quota.
   const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
   let request = options.request;
@@ -94,6 +132,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
         onChunk: async chunk => {
           const screened = reply.screen(chunk);
           if (!screened) return;
+          onForward(screened);
           await stream.forward(screened);
         },
       });
@@ -161,6 +200,9 @@ function createNativeRoute({
   onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
 }) {
   const hostStreamRetries = new Map();
+  // Tool calls this route itself streamed to the host; a gateway/upstream that keys
+  // reasoning by call id knows these, unlike tool calls made by the native planner model.
+  const externalCallIds = new Set();
 
   function allowHostStreamRetry(fingerprint) {
     const now = performance.now();
@@ -225,9 +267,18 @@ function createNativeRoute({
       return;
     }
     if (controller.signal.aborted) return;
-    const { request, offered, diagnostics, cache } = prepared;
+    const { request: initialRequest, offered, diagnostics, cache } = prepared;
+    let request = initialRequest;
+    let requestNudged = false;
+    if (requiresReasoningHistory(connection) && endsWithForeignToolResult(original.contents, externalCallIds)) {
+      request = {
+        ...request,
+        contents: [...(request.contents || []), { role: 'user', parts: [{ text: FOREIGN_TOOL_RESULT_NUDGE }] }],
+      };
+      requestNudged = true;
+    }
     const lastUpdate = cache.historyUpdates?.at(-1);
-    const systemUpdate = lastUpdate?.after === (request.contents?.length ?? 0);
+    const systemUpdate = lastUpdate?.after === (initialRequest.contents?.length ?? 0);
     const result = {
       subscription: connection.authType === 'siwc',
       sessionSingleTool: false,
@@ -259,11 +310,28 @@ function createNativeRoute({
     let responseHeaders;
     let limitHit = false;
     try {
-      await generateWithOfferedTools(generate, {
+      const generateOptions = {
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
         signal: controller.signal, cache, onPhase: liveActivity?.update,
         onResponseHeaders: headers => { responseHeaders = headers; },
-      }, createReply, stream, result);
+      };
+      const rememberForwardedCalls = chunk => rememberExternalToolCalls(chunk, externalCallIds);
+      try {
+        await generateWithOfferedTools(generate, generateOptions, createReply, stream, result, rememberForwardedCalls);
+      } catch (error) {
+        // A gateway may forget which call ids it issued (account switch / cache loss).
+        // Same recovery as the proactive nudge: only DeepSeek, only before any byte
+        // was sent, and only when the last step is still a function result.
+        if (requestNudged || response.headersSent || controller.signal.aborted ||
+            !requiresReasoningHistory(connection) || !reasoningPassbackError(error) ||
+            !endsWithFunctionResponse(original.contents)) throw error;
+        const recoveryRequest = {
+          ...request,
+          contents: [...(request.contents || []), { role: 'user', parts: [{ text: FOREIGN_TOOL_RESULT_NUDGE }] }],
+        };
+        result.reasoningRecovery = true;
+        await generateWithOfferedTools(generate, { ...generateOptions, request: recoveryRequest }, createReply, stream, result, rememberForwardedCalls);
+      }
       if (stream.draining) await stream.draining;
       controller.signal.throwIfAborted();
       response.end();
