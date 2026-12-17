@@ -7,6 +7,7 @@
 // otherwise the two sides would stay apart until the original app happened to create one.
 const fs = require('node:fs');
 const path = require('node:path');
+const { removeEntryNoFollow } = require('./safe-remove.cjs');
 
 const SHARED = [
   { rel: 'GEMINI.md', dir: false },
@@ -57,10 +58,10 @@ function moveInto(from, to, seedRules = false) {
     fs.cpSync(from, staging, { recursive: true, verbatimSymlinks: true });
     fs.renameSync(staging, to);
   } catch (error) {
-    fs.rmSync(staging, { recursive: true, force: true });
+    removeEntryNoFollow(staging);
     throw error;
   }
-  fs.rmSync(from, { recursive: true });
+  removeEntryNoFollow(from);
 }
 
 function linkOne(labDir, originalDir, { rel, dir }, platform) {
